@@ -88,7 +88,7 @@ function finishTags(){
     };
     if(quickCache.has(key)){apply(quickCache.get(key));continue}
     try{
-      const w=tagWorker=new Worker(new URL('./analyst.mjs',import.meta.url),{type:'module'});
+      const w=tagWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
       const done=rows=>{
         if(w!==tagWorker)return;
         w.terminate();tagWorker=null;
@@ -168,7 +168,7 @@ function gradePreview(){
   };
   if(quickCache.has(key)){apply(quickCache.get(key));return}
   try{
-    const w=previewTagWorker=new Worker(new URL('./analyst.mjs',import.meta.url),{type:'module'});
+    const w=previewTagWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
     w.onmessage=({data})=>{
       if(w!==previewTagWorker)return;
       if(data.done&&data.quick)apply(data.quick);
@@ -259,7 +259,7 @@ function startScan(immediate=false){
   scanTimer=setTimeout(()=>{
     if(version!==scanId)return;
     try{
-      scanner=new Worker(new URL('./analyst.mjs',import.meta.url),{type:'module'});
+      scanner=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
       scanner.onerror=()=>{if(version===scanId)done('failed')};
       scanner.onmessage=({data})=>{
         if(version!==scanId)return;
@@ -318,7 +318,7 @@ function updateThreats(){
       show(rows);drawArrows();
     };
     try{
-      threatWorker=new Worker(new URL('./analyst.mjs',import.meta.url),{type:'module'});
+      threatWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
       threatWorker.onmessage=({data})=>finish(data.threats);
       threatWorker.onerror=()=>finish();
       threatWorker.postMessage({fen,threats:true});
@@ -418,7 +418,7 @@ function startSearch(){
         if(version!==generation)return;
         job.wasmURL=url;renderAnalysis();
       }
-      analyst=new Worker(new URL('./analyst.mjs',import.meta.url),{type:'module'});
+      analyst=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
       analyst.onerror=fail;
       analyst.onmessage=e=>{
         if(version!==generation)return;

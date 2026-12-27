@@ -1,4 +1,4 @@
-import {analyze,scan,threats} from './search.mjs';
+import {analyze,scan,threats} from './search.mjs?v=d11df44b3897';
 self.onmessage=async({data:job})=>{
   let worker;
   try{
