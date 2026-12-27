@@ -18,18 +18,26 @@ function setup(){
   if(!window.isSecureContext||!('serviceWorker' in navigator)){failed();return}
   const ready='Ready offline with Stockfish Lite and the opening library.';
   const show=text=>{offline=text;update()};
+  let missing='';
+  navigator.serviceWorker.addEventListener('message',({data})=>{
+    if(data?.type!=='rookery-offline-error'||typeof data.file!=='string')return;
+    missing='Could not save '+data.file+' for offline use. Reopen Rookery online to retry.';
+    show(missing);
+  });
   // A returning installed app can still be controlled by the previous
   // release. Upgrade the offline copy in place, preserving all local studies.
-  const src='./sw.js?v=64d6e013e10a';
+  const src='./sw.js?v=167ffdf3353e';
   navigator.serviceWorker.register(src,{updateViaCache:'none'}).then(async reg=>{
     const watch=()=>{
       const worker=reg.installing||reg.waiting;
       if(!worker)return;
+      missing='';
       const replacing=!!reg.active;
       const changed=()=>{
         if(worker.state==='activated')show(ready);
         else if(worker.state==='redundant'){
-          if(reg.active)show('Offline update interrupted. Your previous copy is still available.');
+          if(missing)show(missing);
+          else if(reg.active)show('Offline update interrupted. Your previous copy is still available.');
           else failed();
         }else if(replacing)show('Updating the offline board…');
       };

@@ -1,4 +1,4 @@
-import {installMenu,installInfo,promptInstall} from './install.mjs?v=28ce7b61ec36';
+import {installMenu,installInfo,promptInstall} from './install.mjs?v=d9e33bd8b9c9';
 import {catalog,lookup,recognize,routeKey,source} from './catalog.mjs';
 import {accuracy,grades,moveGrades,moveTags,reviewTags,arrowRows,sound} from './hints.mjs';
 import {personalBook,visibleTags,matchBook,collection,serializeLibrary,toggle,browse,guideFor,freshBoard,isFresh,resumable,remember,routeInfo,studyRoute,selectRoute} from './repertoire.mjs';
