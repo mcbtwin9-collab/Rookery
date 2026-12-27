@@ -16,14 +16,33 @@ function setup(){
   window.addEventListener('appinstalled',()=>{invitation=null;installed=true;update()});
   const failed=()=>{offline='Offline storage is unavailable in this browser.';update()};
   if(!window.isSecureContext||!('serviceWorker' in navigator)){failed();return}
-  navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(reg=>{
-    const worker=reg.installing;
-    if(worker)worker.addEventListener('statechange',()=>{if(worker.state==='redundant'&&!reg.active)failed()});
-    return navigator.serviceWorker.ready;
-  }).then(()=>{
-    offline='Ready offline with Stockfish Lite and the opening library.';
-    update();
-  }).catch(failed);
+  const ready='Ready offline with Stockfish Lite and the opening library.';
+  const show=text=>{offline=text;update()};
+  // A returning installed app can still be controlled by the previous
+  // release. Upgrade the offline copy in place, preserving all local studies.
+  const src='./sw.js?v=64d6e013e10a';
+  navigator.serviceWorker.register(src,{updateViaCache:'none'}).then(async reg=>{
+    const watch=()=>{
+      const worker=reg.installing||reg.waiting;
+      if(!worker)return;
+      const replacing=!!reg.active;
+      const changed=()=>{
+        if(worker.state==='activated')show(ready);
+        else if(worker.state==='redundant'){
+          if(reg.active)show('Offline update interrupted. Your previous copy is still available.');
+          else failed();
+        }else if(replacing)show('Updating the offline board…');
+      };
+      worker.addEventListener('statechange',changed);
+      changed();
+    };
+    reg.addEventListener('updatefound',watch);
+    if(reg.installing||reg.waiting){watch();return}
+    if(reg.active)show(ready);
+    if(navigator.onLine&&reg.active){
+      try{await reg.update()}catch{show('Using your saved offline copy. Updates will resume when connected.')}
+    }
+  }).catch(()=>navigator.serviceWorker.controller?show('Using your saved offline copy. Updates will resume when connected.'):failed());
 }
 if(!bundled)setup();
 export function installMenu(btn){
