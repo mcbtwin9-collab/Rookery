@@ -1,4 +1,4 @@
-import {tagKeys} from './hints.mjs';
+import {tagKeys} from './hints.mjs?v=56f514b1c2d0';
 import { Chess, DEFAULT_POSITION } from './lib/chess.mjs';
 
 export function normalizeFen(text){
@@ -28,7 +28,9 @@ export function endState(g,repetition=false){
   if(g.isCheckmate())return {title:'Checkmate',detail:(g.turn()==='w'?'Black':'White')+' wins. The king is in check with no legal escape.',result:g.turn()==='w'?'0-1':'1-0'};
   if(g.isStalemate())return {title:'Stalemate',detail:'The side to move has no legal move and is not in check.',result:'1/2-1/2'};
   if(g.isInsufficientMaterial())return {title:'Draw',detail:'Neither side has enough material to give checkmate.',result:'1/2-1/2'};
-  if(repetition||g.isThreefoldRepetition())return {title:'Draw available',detail:'This position has occurred three times. A draw can be claimed.',result:'1/2-1/2',claim:true};
+  if(repetition>=5)return {title:'Draw',detail:'Fivefold repetition ends the game.',result:'1/2-1/2'};
+  if(+g.fen().split(' ')[4]>=150)return {title:'Draw',detail:'Seventy-five moves without a pawn move or capture.',result:'1/2-1/2'};
+  if(repetition===true||repetition>=3||g.isThreefoldRepetition())return {title:'Draw available',detail:'This position has occurred three times. A draw can be claimed.',result:'1/2-1/2',claim:true};
   if(g.isDrawByFiftyMoves())return {title:'Draw available',detail:'Fifty moves have passed without a pawn move or capture.',result:'1/2-1/2',claim:true};
   return null;
 }
@@ -80,10 +82,11 @@ export class Study {
     while((n=n.next||n.children[0]))line.push(n);
     return line;
   }
-  get repetition(){
+  get repetition(){return this.repetitions>=3}
+  get repetitions(){
     const pos=n=>n.fen.split(' ').slice(0,4).join(' ');
     const id=pos(this.current);
-    return [this.root,...this.line].filter(n=>pos(n)===id).length>=3;
+    return [this.root,...this.line].filter(n=>pos(n)===id).length;
   }
   go(n){
     if(typeof n==='number')n=this.nodes.get(n);
@@ -113,16 +116,19 @@ export class Study {
     const remove=[n];while(remove.length){const k=remove.pop();remove.push(...k.children);this.nodes.delete(k.id)}
   }
   serialize(){
-    return {tagVersion:3,fen:this.root.fen,title:this.title,bookPath:this.bookPath,guided:this.guided,tree:Array.from(this.nodes.values(),n=>[n.id,n.parent?.id,n.uci,n.next?.id,n.children.map(c=>c.id),n.pendingReview?undefined:n.tags]),cursor:this.current.id};
+    return {tagVersion:4,fen:this.root.fen,title:this.title,bookPath:this.bookPath,guided:this.guided,tree:Array.from(this.nodes.values(),n=>[n.id,n.parent?.id,n.uci,n.next?.id,n.children.map(c=>c.id),n.pendingReview?undefined:n.tags?.filter(t=>t!=='book'),n.pendingReview?undefined:n.review]),cursor:this.current.id};
   }
   static restore(s){
     const t=new Study(s.fen,s.title),ids=new Map([[0,t.root]]);t.bookPath=s.bookPath||'';t.guided=!!s.guided;
     for(const [id,parent,uci] of s.tree.slice(1))ids.set(id,t.add(uci,ids.get(parent),false));
-    for(const [id,,,next,kids,tags] of s.tree){
+    for(const [id,,,next,kids,tags,review] of s.tree){
       const n=ids.get(id);n.next=ids.get(next);
       n.children=kids.map(k=>ids.get(k));
       // Replay older studies with their moves intact, then regrade them.
-      if(s.tagVersion===3&&Array.isArray(tags))n.tags=[...new Set(tags.filter(tag=>tagKeys.has(tag)))];
+      if(s.tagVersion===4&&Array.isArray(tags)){
+        n.tags=[...new Set(tags.filter(tag=>tagKeys.has(tag)&&tag!=='book'))];
+        if(review?.uci===n.uci&&review?.fen===n.parent?.fen)n.review=review;
+      }
     }
     t.go(ids.get(s.cursor));return t;
   }

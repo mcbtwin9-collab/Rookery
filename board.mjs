@@ -1,6 +1,6 @@
 import {Chess} from './lib/chess.mjs';
-import {names,side,evaluation} from './tactics.mjs';
-import {grades,bestDestination,stampKey,giftColor} from './hints.mjs';
+import {names,side,evaluation} from './tactics.mjs?v=344f613ab807';
+import {grades,bestDestination,stampKey,giftColor} from './hints.mjs?v=56f514b1c2d0';
 
 export const kinds={
   best:{label:'Best',icon:'star',color:'#26c884'},
@@ -411,13 +411,17 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
 export function arrowsSVG(rows,flipped,focus='',drag=null,pieceAt=()=>null,dynamic=true,tints=[],border=0,stamps=new Map()){
   return renderArrows(arrowGeometry(rows,flipped,drag,null,pieceAt,stamps),focus,drag,dynamic,tints,flipped,border,stamps);
 }
-const tagInfo={...kinds,...grades,
-  great:{label:'Great',color:'#5eaeff'},miss:{label:'Miss',color:'#ffab62'},
-  missedWin:{label:'Missed win',color:'#ff785a'},gift:{label:'Gift',color:giftColor},
-  forced:{label:'Forced',color:'#b7c0cd'},dubious:{label:'Dubious',color:'#efa156'},
-  zugzwang:{label:'Zugzwang',color:'#f382c8'},book:{label:'Book',color:'#ccb7ff'},waiting:{label:'Waiting',color:'#8fdcff'}};
+const tagInfo={...grades,
+  brilliant:{label:'Brilliant',color:'#20d9ce'},great:{label:'Great',color:'#549bff'},
+  tricky:{label:'Tricky',color:'#ad72fa'},sacrifice:{label:'Sacrifice',color:'#f4bd43'},
+  missedWin:{label:'Missed Win',color:'#ff785a'},gift:{label:'Gift',color:giftColor},
+  missedMate:{label:'Missed Mate',color:'#ffa14e'},missedSave:{label:'Missed Save',color:'#ea868b'},
+  missedTactic:{label:'Missed Tactic',color:'#ffab62'},prevention:{label:'Prevention',color:'#72bbc1'},
+  forced:{label:'Forced',color:'#b7c0cd'},zugzwang:{label:'Zugzwang',color:'#ed89cb'},
+  book:{label:'Book',color:'#c7b2f5'},waiting:{label:'Waiting',color:'#a4dfff'}};
 // Stamps and last-move squares always agree, even on a missed trap.
 export const lastKind=stampKey;
+export function pieceImage(key){return art(key)}
 export function tagName(key){return tagInfo[key].label}
 export function tagColor(key){return tagInfo[key].color}
 // One set of vector glyphs at every size. The same paths punch the holes
@@ -431,11 +435,13 @@ const glyphs={
   best:'<path d="M12 1 15.36 8.1 23 9.2 17.45 14.6 18.8 22.3 12 18.67 5.2 22.3 6.55 14.6 1 9.2 8.64 8.1Z" stroke="currentColor" stroke-width=".8" stroke-linejoin="round"/>',
   great:bang(12),
   excellent:line('M4.5 12H19.5M12 4.5V19.5',3.8),
-  miss:line('M5 5 19 19M19 5 5 19',4.3),
+  missedTactic:line('M5 5 19 19M19 5 5 19',4.3),
   missedWin:line('M4.5 12H19.5',4),
   forced:line('M3 12H21M14 5 21 12 14 19',3.3),
   gift:'<path fill-rule="evenodd" d="M12 5C9-1 2 1 4.5 7H2Q1 7 1 8V11H10.6V7H13.4V11H23V8Q23 7 22 7H19.5C22 1 15-1 12 5ZM9.9 6.8C6 7 5 1.2 9.9 6.8ZM14.1 6.8C19 1.2 18 7 14.1 6.8ZM3 13H10.6V22H4Q3 22 3 21ZM13.4 13H21V21Q21 22 20 22H13.4Z"/>',
-  dubious:questionBang,
+  prevention:line('M12 2 21 5V10C21 16 17 20 12 22C7 20 3 16 3 10V5Z',2.7)+line('M8 11 11 14 16 9',2.6),
+  missedSave:line('M9 3 3 5V11Q3 16 9 20L12 14 9 11 14 2 21 5V10Q21 18 13 22',2.8),
+  missedMate:line('M12 2V8M9 4H15M5 10Q3 12 7 18H17L20 11Q20 7 12 10M7 22H17M3 3 22 21',2.6),
   zugzwang:'<circle cx="12" cy="12" r="9.3" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="12" cy="12" r="3.5"/>',
   good:line('M3.2 12.2 9.3 18.2 21 5.8',4.3),
   inaccuracy:questionBang,mistake:question(12),blunder:question(6.1)+question(17.9),brilliant:bang(8)+bang(16),
@@ -452,6 +458,7 @@ export function tagMarks(tags){
 }
 export function stampSVG(entry,id){
   const key=stampKey(entry.tags),tint=key==='gift'?giftColor:entry.tint;
+  if(!key||!glyphs[key])return ''; // History-only annotations never get board stamps.
   return '<svg class="stamp" data-kind="'+key+'" viewBox="0 0 36 36" aria-hidden="true">'+
     '<defs><mask id="stamp-'+id+'" maskUnits="userSpaceOnUse" x="0" y="0" width="36" height="36" style="mask-type:luminance">'+
     '<rect width="36" height="36" fill="white"/><g color="black" fill="black" transform="translate(6 6)">'+glyphs[key]+'</g></mask></defs>'+
@@ -626,10 +633,15 @@ export class Board{
         if(status==='loading'){tile.classList.add('pending');pending++}
         continue;
       }
+      if(options.length>1&&new Set(options.map(m=>gradesByMove.get(m.lan)?.tags.join(','))).size>1){
+        tile.title='Choose a promotion to compare each move';
+        tile.setAttribute('aria-label',tile.dataset.base+', '+tile.title);
+        continue;
+      }
       const {entry,move}=hit;
       const label=[move.san,...entry.tags.map(tagName),evaluation(entry,move.color),'Depth '+entry.depth].join(' · ');
       tile.setAttribute('aria-label',tile.dataset.base+', '+label);
-      tile.title=label+(options.length>1?' · Highest rated promotion':'');
+      tile.title=label+(entry.state==='provisional'?' · Provisional':'')+(entry.explanation?' — '+entry.explanation:'');
       tile.dataset.grade=entry.tags[0];
       tile.classList.add('rated');
       const mark=document.createElement('div');

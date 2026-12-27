@@ -870,3 +870,39 @@ dialog:has(.classification) .footer{border-top:1px solid var(--line);padding-top
  .stampList span{font-size:.8rem;flex-direction:row;gap:6px}
  .stampList .stamp{width:24px;height:24px}
 }
+
+/* Decision review stays inside the existing board controls. */
+#reviewBtn{background:var(--inset);color:var(--lilac);border:1px solid var(--line2);font-size:.85rem;font-weight:700;border-radius:6px;padding:6px 10px}
+#reviewBtn:hover{background:var(--violet);color:#14121c}
+.moveTags small,.historyTags small{font-size:.88rem;font-weight:700;opacity:.86}
+.reviewStep,.reviewLines div,.gradeTotals div{display:flex;align-items:center;gap:8px}
+.reviewStep{justify-content:space-between;flex-wrap:wrap;margin-bottom:12px}
+.reviewStep strong{font-size:1.22rem}
+.reviewLines{background:var(--inset);padding:10px 14px;border-radius:8px;line-height:1.65;font-size:.92rem}
+.reviewLines b{color:var(--lilac);flex:0 0 74px}
+.reviewLines strong{display:block;color:var(--dim);font-size:.8rem;margin-bottom:4px}
+#reviewBody .reviewLines{margin-top:12px}
+#reviewBody .moveTags{flex-wrap:wrap}
+#reviewBody .reviewLines div{align-items:baseline}
+#reviewBody .reviewLines div+div{margin-top:3px}
+.gradeTotals{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.gradeTotals div{padding:6px 0;font-size:.91rem}
+.gradeTotals svg{width:18px;height:18px;color:var(--ink)}
+.gradeTotals b{margin-left:auto}
+#reviewBody .reviewMeta{font-size:.84rem;color:var(--dim);margin:10px 0 15px}
+#reviewBody .moveTags{margin:3px 0 10px}
+.retryGrid{display:grid;grid-template-columns:repeat(8,1fr);margin:12px auto;max-width:min(420px,60svh);border-radius:8px;overflow:hidden}
+.retryGrid button{padding:0;border:none;border-radius:0;aspect-ratio:1;box-shadow:none;display:grid;place-items:center}
+.retryGrid button.light{background:var(--light)}
+.retryGrid button.dark{background:var(--dark)}
+.retryGrid button.pick{background:var(--strong)}
+.retryGrid button.target{box-shadow:inset 0 0 0 4px #148968}
+.retryGrid img{width:90%;pointer-events:none}
+#retryResult strong{color:var(--strong)}
+#retryResult button{margin:5px}
+@media(max-width:450px){
+ .moves:has(#reviewBtn:not([hidden])) .panel-head h2{font-size:1.02rem;gap:5px}
+ .moves .panel-head h2 .ic{display:none}
+ #reviewBtn{padding:6px 7px}
+ .gradeTotals div{gap:4px;font-size:.85rem}
+}

@@ -1,5 +1,8 @@
-import {analyze,scan,threats} from './search.mjs?v=d11df44b3897';
+import {analyze,scan,threats} from './search.mjs?v=871512f38854';
+let active;
 self.onmessage=async({data:job})=>{
+  if(job.priority){if(active)active.selected=job.priority;return}
+  active=job;
   let worker;
   try{
     // A cached worker response can lose its URL fragment. Pass the local

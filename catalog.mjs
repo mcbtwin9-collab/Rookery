@@ -2,8 +2,8 @@
 // The compact path index is just a shortlist for finding continuations.
 import {Chess,DEFAULT_POSITION} from './lib/chess.mjs';
 import data,{hashes,revision} from './eco-data.mjs';
-import {names,side,values} from './tactics.mjs';
-import {Study} from './study.mjs';
+import {names,side,values} from './tactics.mjs?v=344f613ab807';
+import {Study} from './study.mjs?v=e48ded05d0f9';
 export const source='https://github.com/lichess-org/chess-openings/tree/'+revision;
 const key=fen=>fen.split(' ').slice(0,4).join(' ');
 const home=key(DEFAULT_POSITION),byId=new Map(),byPosition=new Map();

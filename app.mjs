@@ -1,13 +1,13 @@
 import {installMenu,installInfo,promptInstall} from './install.mjs?v=d9e33bd8b9c9';
-import {catalog,lookup,recognize,routeKey,source} from './catalog.mjs';
-import {accuracy,grades,moveGrades,moveTags,reviewTags,arrowRows,sound} from './hints.mjs';
-import {personalBook,visibleTags,matchBook,collection,serializeLibrary,toggle,browse,guideFor,freshBoard,isFresh,resumable,remember,routeInfo,studyRoute,selectRoute} from './repertoire.mjs';
+import {catalog,lookup,recognize,routeKey,source} from './catalog.mjs?v=d96ed71f49d7';
+import {grades,moveGrades,moveTags,reviewTags,arrowRows,sound} from './hints.mjs?v=56f514b1c2d0';
+import {personalBook,visibleTags,matchBook,collection,serializeLibrary,toggle,browse,guideFor,freshBoard,isFresh,resumable,remember,routeInfo,studyRoute,selectRoute} from './repertoire.mjs?v=d36947cba807';
 import {networkURL,releaseFull,isReady} from './network.mjs';
 import {Chess} from './lib/chess.mjs';
 import icons from './lib/icons.mjs';
-import {Board,kinds,arrowTypes,stampSVG,bookMarker,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs';
-import {Study,endState,prettyMove,passPosition,checkArrows,pathTo} from './study.mjs';
-import {side,evaluation} from './tactics.mjs';
+import {Board,pieceImage,kinds,arrowTypes,stampSVG,bookMarker,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs?v=29c6734a516a';
+import {Study,endState,prettyMove,passPosition,checkArrows,pathTo} from './study.mjs?v=e48ded05d0f9';
+import {side,evaluation,names} from './tactics.mjs?v=344f613ab807';
 
 const $=id=>document.getElementById(id);
 const icon=n=>'<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">'+(icons[n]||icons['chess-knight'])+'</svg>';
@@ -19,6 +19,7 @@ const save=(key,data)=>{try{localStorage.setItem('gambit-'+key,JSON.stringify(da
 const defaults={stamps:true,dynamicBorders:true,arrowBorder:0,threats:false,arrowLimit:3,bookEnabled:true,full:false,count:4,depth:14,creative:true,engine:true,coords:true,animate:true,flip:false,arrows:true,theme:'slate',speed:1100,muted:[]};
 const savedOptions=load('options',{});
 const options={...defaults,...savedOptions};
+if(options.depth===10)options.depth=13;
 if(savedOptions.stamps==null)options.stamps=options.colors!==false||options.squareColors!==false;
 delete options.colors;delete options.squareColors;
 options.count=Number.isFinite(options.count)?Math.max(0,Math.min(5,Math.trunc(options.count))):defaults.count;
@@ -53,66 +54,98 @@ function persist(){
   const current=remember(tree,previous);
   if(current!==previous){previous=current;save('study',previous)}
 }
-// A fast drop may finish before the destination scan. Fill those gaps one
-// position at a time after the live board is ready, including on variations.
+// A decision belongs to its parent, path and engine profile. Book is a view.
 const pendingTags=new Set();
-let tagWorker=null;
-function queueTags(node,entry){
+let tagWorker=null,tagTarget=null,reviewVersion=0;
+function profile(){return ['v4','sf19',options.full?'full':'lite',options.depth,!!options.creative].join('/')}
+function analysisJob(node,focus){
+  return {quick:true,fen:node.fen,root:tree.root.fen,moves:pathTo(node).map(n=>n.uci),
+    depth:options.depth,creative:options.creative,full:options.full,focus};
+}
+function positionKey(job){return JSON.stringify([profile(),job.root,job.moves,job.fen])}
+function saveReview(node,r,rows=[]){
+  if(!r?.title||node.uci!==r.u||node.review?.profile===profile()&&
+    (node.review.depth>r.depth||!node.pendingReview&&!r.analyzed&&node.review.depth===r.depth))return;
+  const solutions=rows.filter(x=>x.grade==='best'&&x.depth===rows[0]?.depth);
+  node.tags=reviewTags(r);
+  node.review={profile:profile(),uci:r.u,fen:node.parent.fen,depth:r.depth,state:r.state,
+    grade:r.grade,loss:r.loss,explanation:r.explanation,bestLine:r.bestLine,comparison:r.comparison,
+    capture:r.captureLine,samples:r.samples,e:r.e,line:r.line.slice(0,6).map(m=>m.san).join(' '),
+    score:evaluation(r,r.line[0].color),eligible:solutions.map(x=>x.u),
+    solutions:solutions.map(x=>[x.u,x.line.slice(0,6).map(m=>m.san).join(' '),x.explanation])};
+  node.pendingReview=!r.analyzed;
+  if(r.analyzed)pendingTags.delete(node);
+}
+function queueTags(node,entry,rows){
   if(!options.engine||!node.parent)return;
-  if(node.tags?.length&&!node.pendingReview&&!entry?.analyzed)return;
-  if(entry?.grade){
-    node.tags=reviewTags(entry);
-    // A shortlist alone cannot tell whether a bad move was the worst.
-    if(entry.analyzed&&entry.depth>=9&&(entry.completeField||entry.compared||sound(entry.grade))){
-      node.pendingReview=false;
-      pendingTags.delete(node);
-      return;
-    }
-  }
-  node.pendingReview=true;
-  pendingTags.add(node);
+  if(node.review?.profile!==profile()){delete node.tags;delete node.review}
+  if(entry)saveReview(node,entry,rows);
+  if(node.review&&!node.pendingReview)return;
+  node.pendingReview=true;pendingTags.add(node);
+}
+function updateChildren(parent,data){
+  if(!parent.children.length)return;
+  const ratings=moveGrades(data.quick,data);
+  for(const child of parent.children)saveReview(child,ratings.get(child.uci),data.quick);
+  renderHistory();
+  if(data.done)persist();
+}
+function stopReview(){
+  reviewVersion++;tagWorker?.terminate();tagWorker=null;tagTarget=null;
 }
 function finishTags(){
-  if(!options.engine){
-    tagWorker?.terminate();tagWorker=null;pendingTags.clear();return;
-  }
-  if(tagWorker||scanState==='loading'||autotimer||preview)return;
-  for(const node of pendingTags){
+  if(!options.engine){stopReview();pendingTags.clear();return}
+  if(tagTarget||autotimer||preview)return;
+  for(const node of [tree.nodes.get(+$('reviewBody')?.dataset.id),tree.current,...pendingTags]){
+    if(!pendingTags.has(node))continue;
     if(tree.nodes.get(node.id)!==node){pendingTags.delete(node);continue}
-    const job={quick:true,fen:node.parent.fen,root:tree.root.fen,moves:pathTo(node.parent).map(n=>n.uci)};
-    const key=JSON.stringify(job);
-    const apply=rows=>{
-      if(!pendingTags.delete(node)||!rows||tree.nodes.get(node.id)!==node)return;
-      const row=moveGrades(rows,null).get(node.uci);
-      if(row){node.tags=reviewTags(row);node.pendingReview=false;if(!preview&&tree.current===node){board.setLastTags(visibleTags(node,bookMoves));drawArrows()}renderHistory();persist()}
+    if(node.parent===tree.current&&!terminal&&!result?.error&&!result?.partial)continue;
+    const job=analysisJob(node.parent,node.uci);
+    const key=positionKey(job);
+    const apply=(rows,done)=>{
+      if(!pendingTags.has(node)||tree.nodes.get(node.id)!==node)return;
+      const row=rows?.find(r=>r.u===node.uci);
+      if(row?.title){
+        saveReview(node,row,rows);
+        if(!preview&&tree.current===node){board.setLastTags(visibleTags(node,bookMoves));drawArrows()}
+        renderHistory();
+      }
+      if(done){pendingTags.delete(node);persist()}
     };
-    if(quickCache.has(key)){apply(quickCache.get(key));continue}
-    try{
-      const w=tagWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
-      const done=rows=>{
-        if(w!==tagWorker)return;
-        w.terminate();tagWorker=null;
-        if(rows)rememberScan(key,rows);
-        apply(rows);finishTags();
-      };
-      w.onerror=()=>done();
-      w.onmessage=({data})=>{if(data.done||data.error)done(data.quick)};
-      w.postMessage(job);
-      return;
-    }catch{tagWorker?.terminate();tagWorker=null;pendingTags.delete(node)}
-    // A failed scan must not stall tags for later moves.
+    if(quickCache.has(key)){apply(quickCache.get(key),true);continue}
+    const version=++reviewVersion;
+    tagTarget=node;
+    const done=rows=>{
+      if(version!==reviewVersion)return;
+      stopReview();apply(rows,true);finishTags();
+    };
+    const run=async()=>{
+      try{
+        if(job.full)job.wasmURL=await networkURL();
+        if(version!==reviewVersion)return;
+        const w=tagWorker=new Worker(new URL('./analyst.mjs?v=dd5de4e4bc5d',import.meta.url),{type:'module'});
+        w.onerror=()=>done();
+        w.onmessage=({data})=>{
+          if(w!==tagWorker||version!==reviewVersion)return;
+          if(data.done||data.error)done(data.quick);
+          else if(data.quick)apply(data.quick,false);
+        };
+        w.postMessage(job);
+      }catch{done()}
+    };
+    run();return;
   }
 }
 function rememberScan(key,rows){
   quickCache.set(key,rows);
-  if(quickCache.size>72)quickCache.delete(quickCache.keys().next().value);
+  if(quickCache.size>48)quickCache.delete(quickCache.keys().next().value);
 }
 function makeMove(uci,drag=false){
   const rating=options.engine?currentRatings().get(uci):null;
   const track=tree.bookPath&&!preview?book?.opts.find(m=>m.uci===uci):null;
   if(preview)commitPreview(false);
   stopPlay();
-  try{queueTags(tree.add(uci),rating);if(track)tree.bookPath=track.route.key;$('toast').hidden=true;refresh(!drag)}catch{toast('That move is not legal here.')}
+  try{queueTags(tree.add(uci),rating,result?.quick);if(track)tree.bookPath=track.route.key;$('toast').hidden=true;refresh(!drag)}catch{toast('That move is not legal here.')}
 }
 function replace(t,orient=options.flip){
   const old=tree,oldFlip=options.flip;options.flip=orient;tree=t;$('dialog').close();refresh(false);
@@ -128,9 +161,11 @@ function go(n,manual=true){
   tree.go(n);refresh();
 }
 function refresh(animate=true){
+  if(tagTarget&&(tree.nodes.get(tagTarget.id)!==tagTarget||tagTarget.parent===tree.current||
+    tagTarget!==tree.current&&!tree.current.review&&tree.current.parent))stopReview();
   if(preview)stopPlay();
   preview=null;hover='';selected='';collapsed=false;record=null;result=null;
-  terminal=endState(new Chess(tree.current.fen),tree.repetition);
+  terminal=endState(new Chess(tree.current.fen),tree.repetitions);
   document.body.dataset.theme=options.theme;
   syncBook();
   book=options.bookEnabled&&!terminal?guideFor(tree,items,defaultSide()):null;
@@ -155,28 +190,27 @@ function gradePreview(){
   if(!preview?.ply||!options.engine)return;
   const i=preview.ply-1,m=preview.line[i];
   if(i===0){
-    const r=result?.ranked?.find(r=>r.u===m.uci);
-    if(r&&r.analyzed&&sound(accuracy(result.ranked[0],r)))m.tags=reviewTags(r,accuracy(result.ranked[0],r));
+    const r=result?.quick?.find(r=>r.u===m.uci);
+    if(r)m.tags=moveTags(r);
   }
   if(m.tags)return;
   const fen=i?preview.line[i-1].fen:tree.current.fen;
-  const job={quick:true,fen,root:tree.root.fen,moves:tree.line.map(n=>n.uci).concat(preview.line.slice(0,i).map(n=>n.uci))};
-  const key=JSON.stringify(job);
+  const job={...analysisJob(tree.current,m.uci),fen,moves:tree.line.map(n=>n.uci).concat(preview.line.slice(0,i).map(n=>n.uci))};
+  const key=positionKey(job);
   const apply=rows=>{
-    m.tags=reviewTags(moveGrades(rows,null).get(m.uci));
+    m.tags=moveTags(moveGrades(rows,null).get(m.uci));
     if(preview?.line[preview.ply-1]===m){board.setLastTags(visibleTags(currentFrame(),bookMoves));drawArrows()}
   };
   if(quickCache.has(key)){apply(quickCache.get(key));return}
   try{
-    const w=previewTagWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
+    const w=previewTagWorker=new Worker(new URL('./analyst.mjs?v=dd5de4e4bc5d',import.meta.url),{type:'module'});
     w.onmessage=({data})=>{
       if(w!==previewTagWorker)return;
-      if(data.done&&data.quick)apply(data.quick);
-      if(data.done&&data.quick)rememberScan(key,data.quick);
+      if(data.quick)apply(data.quick);
       if(data.done||data.error){w.terminate();previewTagWorker=null}
     };
     w.onerror=()=>{w.terminate();if(w===previewTagWorker)previewTagWorker=null};
-    w.postMessage(job);
+    if(job.full)networkURL().then(url=>{if(w===previewTagWorker)w.postMessage({...job,wasmURL:url})}).catch(()=>w.terminate());else w.postMessage(job);
   }catch{previewTagWorker?.terminate();previewTagWorker=null}
 }
 function renderBoard(animate=true){
@@ -231,7 +265,7 @@ function selectionChanged(sq){
     stopPlay();toolbar();
     if(!preview){updateThreats();startSearch()}else renderAnalysis();
   }
-  if(sq)startScan(true);
+  if(sq){startScan(true);analyst?.postMessage({priority:sq});scanner?.postMessage({priority:sq})}
   syncAids();drawArrows();
 }
 function stopScan(){
@@ -242,10 +276,15 @@ function startScan(immediate=false){
   if(!options.stamps||!options.engine||(!preview&&terminal&&!terminal.claim)||(!immediate&&(autotimer||preview))){
     stopScan();return;
   }
+  if(!preview){
+    if(scanKey)stopScan();
+    scanState=result?.error?'failed':result?.done?'ready':'loading';
+    return;
+  }
   const frame=currentFrame();
   const moves=tree.line.map(n=>n.uci).concat(preview?preview.line.slice(0,preview.ply).map(m=>m.uci):[]);
-  const job={quick:true,fen:frame.fen,root:tree.root.fen,moves};
-  const key=JSON.stringify(job);
+  const job={...analysisJob(tree.current),fen:frame.fen,moves};
+  const key=positionKey(job);
   if(scanKey===key&&scanState!=='failed')return;
   stopScan();scanKey=key;
   if(quickCache.has(key)){quick=quickCache.get(key);scanState='ready';return}
@@ -259,7 +298,7 @@ function startScan(immediate=false){
   scanTimer=setTimeout(()=>{
     if(version!==scanId)return;
     try{
-      scanner=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
+      scanner=new Worker(new URL('./analyst.mjs?v=dd5de4e4bc5d',import.meta.url),{type:'module'});
       scanner.onerror=()=>{if(version===scanId)done('failed')};
       scanner.onmessage=({data})=>{
         if(version!==scanId)return;
@@ -270,7 +309,8 @@ function startScan(immediate=false){
           done('ready');
         }else if(board.selected)drawArrows();
       };
-      scanner.postMessage(job);
+      if(job.full)networkURL().then(url=>{if(version===scanId)scanner.postMessage({...job,wasmURL:url})}).catch(()=>{if(version===scanId)done('failed')});
+      else scanner.postMessage(job);
     }catch{done('failed')}
   },immediate?0:75);
 }
@@ -299,11 +339,11 @@ function updateThreats(){
     note.textContent=us+' is in check from '+threatRows.map(r=>r.san).join(' and ')+'.';
     return;
   }
-  const fen=passPosition(game);
+  const fen=tree.repetitions<2&&game.fen().split(' ')[3]==='-'&&+game.fen().split(' ')[4]<80&&passPosition(game);
   if(!fen){note.hidden=true;return}
   const show=rows=>{
     threatRows=rows;
-    note.textContent=rows.length?'If '+us+' waits, '+them+' can play '+rows.map(r=>r.san).join(' or ')+'.':'No legal reply after a pass.';
+    note.textContent=rows.length?'If '+us+' waits, '+them+' can play '+rows.map(r=>r.san).join(' or ')+'.':'No concrete threat found.';
   };
   if(threatCache.has(fen)){show(threatCache.get(fen));return}
   note.textContent='Checking '+them+'’s threats…';
@@ -318,7 +358,7 @@ function updateThreats(){
       show(rows);drawArrows();
     };
     try{
-      threatWorker=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
+      threatWorker=new Worker(new URL('./analyst.mjs?v=dd5de4e4bc5d',import.meta.url),{type:'module'});
       threatWorker.onmessage=({data})=>finish(data.threats);
       threatWorker.onerror=()=>finish();
       threatWorker.postMessage({fen,threats:true});
@@ -326,7 +366,7 @@ function updateThreats(){
   },115);
 }
 function currentRatings(){
-  return moveGrades(quick,preview?null:result,bookMoves(currentFrame()));
+  return moveGrades(preview?quick:result?.quick,preview?null:result,bookMoves(currentFrame()));
 }
 function drawArrows(){
   const shown=options.arrows&&!preview;
@@ -342,7 +382,7 @@ function drawArrows(){
 function bar(){
   const g=new Chess(tree.current.fen),m=$('meter');
   let row=result?.ranked?.[0],pct=50,text='',negative=false;
-  if(terminal){
+  if(terminal&&!terminal.claim){
     if(terminal.title==='Checkmate'){pct=g.turn()==='w'?0:100;text='M';negative=!pct}
     else{text='½'}
   }else if(row&&options.engine){
@@ -360,6 +400,11 @@ function bar(){
 }
 function renderHistory(){
   const el=$('history'),line=tree.variation;
+  $('reviewBtn').hidden=!line.length;
+  if(modal.open&&$('reviewBody')){
+    const section=$('reviewBody');
+    section.innerHTML=reviewBody(tree.nodes.get(+section.dataset.id));
+  }
   if(!line.length){
     el.innerHTML='<div class="hint">Play a move to start a line.</div>';
     return;
@@ -373,8 +418,8 @@ function renderHistory(){
     }
     const active=n===tree.current;
     const tags=visibleTags(n,bookMoves);
-    const summary=[n.san,...tags.map(tagName)].join(', ');
-    const marks=tags.length?'<span class="historyTags">'+tagMarks(tags)+'</span>':'';
+    const summary=[n.san,...tags.map(tagName),n.review?.state==='provisional'?'Provisional':'',n.review?.explanation].filter(Boolean).join(' · ');
+    const marks=tags.length?'<span class="historyTags">'+tagMarks(tags)+(n.review?.state==='provisional'?'<small>≈</small>':'')+'</span>':'';
     html+=btn('go',n.san+marks,active?'selected':future?'future':'','','data-id="'+n.id+'" title="'+esc(summary)+'" aria-label="'+esc(summary)+'" '+(active?'aria-current="step"':''));
     if(n.parent.children.length>1)html+=btn('branches','','branch','git-branch','data-id="'+n.parent.id+'" title="Choose variation" aria-label="Choose variation at move '+num+'"');
     if(active)future=true;
@@ -392,9 +437,14 @@ function startSearch(){
   clearTimeout(analysisTimer);analyst?.terminate();analyst=null;
   const version=++generation;
   const job={arrowPool:true,bookMove:book?.uci,full:options.full,bookMoves:[...bookMoves(tree.current)],fen:tree.current.fen,root:tree.root.fen,moves:tree.line.map(n=>n.uci),count:5,depth:options.depth,creative:options.creative};
-  const key=JSON.stringify(job);
-  if(!options.engine||terminal){result=null;renderAnalysis();return}
-  result=cache.get(key)||null;renderAnalysis();
+  const key=positionKey(job);
+  if(!options.engine||terminal&&!terminal.claim){result=null;renderAnalysis();finishTags();return}
+  result=cache.get(key)||null;
+  if(result){
+    result={...result,book:result.quick?.find(r=>r.u===job.bookMove)};
+    updateChildren(tree.current,result);scanState='ready';
+  }
+  renderAnalysis();
   if(result?.done||autotimer)return;
   analysisTimer=setTimeout(async()=>{
     if(version!==generation)return;
@@ -402,15 +452,15 @@ function startSearch(){
       if(version!==generation)return;
       analyst?.terminate();analyst=null;
       if(job.full){
-        options.full=false;releaseFull();persist();
+        stopReview();pendingTags.clear();options.full=false;releaseFull();persist();
         const problem=!job.wasmURL?'Download failed':reason==='Engine load timed out'?'Startup timed out':'Engine stopped';
         toast('Stockfish Full · '+problem+'. Running Lite.');
         const control=modal.querySelector('[data-key="full"]');
         if(control)control.setAttribute('aria-checked','false');
-        startSearch();return;
+        refresh(false);return;
       }
       result=result?.rows?.length?{...result,done:true,partial:true}:{error:true};
-      renderAnalysis();
+      renderAnalysis();finishTags();
     };
     try{
       if(job.full){
@@ -418,18 +468,21 @@ function startSearch(){
         if(version!==generation)return;
         job.wasmURL=url;renderAnalysis();
       }
-      analyst=new Worker(new URL('./analyst.mjs?v=5f0a1ce97f93',import.meta.url),{type:'module'});
+      analyst=new Worker(new URL('./analyst.mjs?v=dd5de4e4bc5d',import.meta.url),{type:'module'});
       analyst.onerror=fail;
       analyst.onmessage=e=>{
         if(version!==generation)return;
         const r=e.data;
         if(r.error){fail(r.error);return}
-        if(!r.rows?.length)return;
+        if(!r.ranked?.length)return;
         result=r;
-        if(r.done){cache.set(key,r);if(cache.size>100)cache.delete(cache.keys().next().value);analyst?.terminate();analyst=null}
+        scanState=r.done?'ready':'loading';
+        updateChildren(tree.current,r);
+        if(r.done){rememberScan(key,r.quick);finishTags()}
+        if(r.done){cache.set(key,r);if(cache.size>48)cache.delete(cache.keys().next().value);analyst?.terminate();analyst=null}
         renderAnalysis();
       };
-      analyst.postMessage(job);
+      analyst.postMessage({...job,selected:board.selected});
     }catch{fail()}
   },80);
 }
@@ -447,7 +500,7 @@ function renderAnalysis(){
   const wrap=$('results');
   $('edition').textContent=options.full?' Full':'';
   $('edition').parentElement.title='Stockfish 19 '+(options.full?'Full':'Lite')+' · Single thread';
-  if(terminal){
+  if(terminal&&!terminal.claim){
     waiting=msg(terminal.title,terminal.detail,terminal.title==='Checkmate'?'chess-king':'chess-pawn',
       (tree.current.parent?btn('back','Previous move','outline','undo-2'):'')+btn('new','New board','subtle','plus'));
     status='Game over';if(terminal.claim)status='Draw';
@@ -464,6 +517,7 @@ function renderAnalysis(){
   }else{
     status='Depth '+result.depth;active=!result.done;
   }
+  if(terminal?.claim)status='Draw available';
   $('depth').textContent=status;
   $('depth').title=active?'Analyzing on your device':result?.partial?'Partial search':result?.done?'Search complete':'';
   $('depth').className=active?'searching':!result?.rows?'paused':'';
@@ -472,7 +526,7 @@ function renderAnalysis(){
   const books=bookMoves(tree.current);
   displayRows=rows.map(r=>({...r,book:books.has(r.u)}));
   if(!rows.length){
-    wrap.innerHTML=msg('Recommendations hidden','The evaluation and board tools are still active.','eye-off',btn('settings','Settings','outline','settings'));
+    wrap.innerHTML=options.count&&terminal?.claim?msg('Draw available',terminal.detail,'chess-king'):msg('Recommendations hidden','The evaluation and board tools are still active.','eye-off',btn('settings','Settings','outline','settings'));
     drawArrows();bar();return;
   }
   if(record&&!rows.some(r=>r.u===record.u)&&!preview){selected='';collapsed=false;record=null}
@@ -484,9 +538,8 @@ function renderAnalysis(){
     const open=r.u===current&&!collapsed;
     const m=r.line[0];
     const score=evaluation(r,turn);
-    const grade=accuracy(result.ranked?.[0]||result.rows[0],r);
-    const tags=moveTags(r,grade);
-    const tag='<span class="moveTags">' +tags.map(badge).join('')+'</span>';
+    const tags=moveTags(r);
+    const tag='<span class="moveTags" title="'+(r.state==='provisional'?'Provisional · ':'')+tags.map(tagName).join(', ')+'">'+tags.slice(0,2).map(badge).join('')+(r.state==='provisional'?'<small aria-label="Provisional">≈</small>':'')+'</span>';
     let top='<span class="piece-mini '+turn+'"><img src="pieces/'+turn+m.piece+'.svg" alt=""></span><span class="san">'+m.san+'</span>'+tag+'<span class="spacer"></span><span class="score" title="White’s evaluation at depth '+r.depth+'">'+score+'</span>'+icon(open?'chevron-up':'chevron-down');
     let body=btn('choose',shortLine(r.line),'quickline','','tabindex="-1" data-u="'+r.u+'"');
     if(open){
@@ -498,7 +551,7 @@ function renderAnalysis(){
         return (num?'<span class="num">'+num+'</span>':'')+btn('ply',m.san,active?'active':'','','title="Preview through '+m.san+'" data-u="'+r.u+'" data-ply="'+(j+1)+'"');
       }).join('');
       const explanation=isAlt?'If '+side(turn==='w'?'b':'w')+(r.accept.type==='capture'?' accepts with ':' tries ')+line[1].san+', '+side(turn)+' can play '+line[2].san+'. '+(r.accept.mate?'Stockfish sees mate for '+side(r.accept.mate>0?turn:turn==='w'?'b':'w')+'.':'The resulting line scores '+evaluation(r.accept,turn)+' for White at depth '+r.accept.depth+'.'):r.explanation;
-      body='<div class="idea"><div class="cont" tabindex="0" aria-label="Engine line">'+cont+'</div><p>'+explanation+'</p>'+
+      body='<div class="idea"><div class="cont" tabindex="0" aria-label="Engine line">'+cont+'</div><p>'+esc(explanation)+'</p>'+(tags.length>2?'<div class="moveTags">'+tags.slice(2).map(badge).join('')+'</div>':'')+
         (r.accept?btn('alt',isAlt?'Show main line':'What if '+r.accept.line[1].san+'?','alt','git-fork','data-u="'+r.u+'"'):'')+
         '<div class="actions">'+(preview?btn('autoplay',autotimer?'Pause':'Play line','action-main',autotimer?'pause':'play')+btn('leave','Exit preview','subtle','x'):btn('preview','Preview line','action-main','play','data-u="'+r.u+'"')+btn('play', 'Play '+m.san, 'subtle','','data-u="'+r.u+'"'))+'</div></div>';
     }
@@ -547,7 +600,7 @@ function commitPreview(redraw=true){
   const first=result?.ranked?.[0];
   for(const [i,m] of preview.line.slice(0,preview.ply).entries()){
     const row=i===0&&first&&displayRows.find(r=>r.u===m.uci);
-    queueTags(tree.add(m.uci),row?{...row,grade:accuracy(first,row)}:null);
+    queueTags(tree.add(m.uci),row||null,result?.quick);
   }
   preview=null;
   if(redraw)refresh(false);
@@ -642,6 +695,110 @@ modal.addEventListener('click',e=>{if(e.target===modal){
   const r=modal.getBoundingClientRect();
   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)modal.close()
 }});
+
+// A retry uses an isolated position. No suggestions, stamps or answers
+// are shown until the player chooses. The original tree stays untouched.
+let practice=null;
+function reviewBody(node){
+  const line=tree.variation;
+  const n=node?.parent?node:line[0];
+  if(!n)return '<p>Play a move or import a game to begin a review.</p>';
+  const confirmed=line.filter(t=>t.review?.state==='confirmed'&&!t.pendingReview&&t.review.grade);
+  const tally=Object.keys(grades).map(k=>{
+    const count=confirmed.filter(n=>n.review.grade===k).length;
+    return '<div style="--ink:'+tagColor(k)+'">'+tagGlyph(k)+tagName(k)+'<b>'+count+'</b></div>';
+  }).join('');
+  const count=line.filter(t=>t.pendingReview||!t.review).length;
+  const approximate=line.filter(t=>!t.pendingReview&&t.review?.state==='provisional').length;
+  const marks=visibleTags(n,bookMoves);
+  const r=n.review;
+  const mistakes=confirmed.filter(t=>!sound(t.review.grade)&&t.review.eligible?.length)
+    .sort((a,b)=>(b.review.loss||0)-(a.review.loss||0)).slice(0,3);
+  const mark=marks.length?marks.map(badge).join(''):'';
+  const message=!r?'<p>'+(options.engine?'Stockfish is checking this position…':'Enable Stockfish to analyze this move.')+'</p>':
+    '<p>'+esc(r.explanation)+'</p>'+
+    '<div class="reviewLines"><strong>Stockfish continuations</strong><div><b>Played</b> '+esc(r.line)+'</div>'+
+    (r.bestLine!==r.line?'<div><b>Best</b> '+esc(r.bestLine)+'</div>':'')+
+    (r.comparison&&r.comparison!==r.line?'<div><b>Compare</b> '+esc(r.comparison)+'</div>':'')+
+    (r.capture&&r.capture.split(' ')[1]!==r.line.split(' ')[1]?'<div><b>Capture</b> '+esc(r.capture)+'</div>':'')+'</div>'+
+    '<p class="reviewMeta">'+(r.grade?'Depth '+r.depth+' · '+esc(r.score)+' for White':'Only legal move')+
+    (r.state==='provisional'?' · Provisional':'')+(n.pendingReview?' · Checking replies':'')+'</p>'+
+    (r.state==='provisional'&&!n.pendingReview?'<p class="reviewMeta">The grade varied with search depth. It stays out of the totals until Stockfish confirms it.</p>':'');
+  const i=line.indexOf(n);
+  const step=(index,label)=>btn('reviewAt',label,'subtle','',line[index]?'data-id="'+line[index].id+'"':'disabled');
+  return '<div class="reviewStep">'+step(i-1,'Previous')+'<strong>'+esc(prettyMove(n,true))+'</strong>'+step(i+1,'Next')+'</div>'+
+    '<div class="moveTags">'+mark+'</div>'+message+
+    '<div class="reviewStep">'+btn('go','View on board','outline','','data-id="'+n.id+'"')+
+    (r?.eligible?.length&&r.grade&&!n.pendingReview?btn('retryMove',sound(r.grade)?'Practice':'Try again','primary','','data-id="'+n.id+'"'):'')+'</div>'+
+    '<h3>Current line</h3><div class="gradeTotals">'+tally+'</div><p class="reviewMeta">'+confirmed.length+' confirmed decision'+(confirmed.length===1?'':'s')+(count?' · '+count+' pending':'')+(approximate?' · '+approximate+' provisional':'')+' · Forced moves excluded</p>'+
+    (mistakes.length?'<h3>Worth another look</h3><div class="reviewStep">'+mistakes.map(m=>btn('retryMove',esc(prettyMove(m,true)),'outline','','data-id="'+m.id+'"')).join('')+'</div>':'');
+}
+function openReview(n){
+  const target=n?.parent?n:tree.variation[0];
+  dialog('Move review','<section id="reviewBody" data-id="'+(target?.id||0)+'">'+reviewBody(target)+'</section>');
+  if(target&&target.pendingReview&&target.parent!==tree.current&&tagTarget!==target){
+    stopReview();pendingTags.delete(target);
+    const todo=[...pendingTags];pendingTags.clear();pendingTags.add(target);for(const t of todo)pendingTags.add(t);
+    finishTags();
+  }
+}
+function tryMove(n){
+  if(!n?.review)return;
+  const game=new Chess(n.parent.fen),flip=game.turn()==='b';
+  const squares=[];
+  for(let i=0;i<64;i++){
+    const k=flip?63-i:i,sq='abcdefgh'[k%8]+(8-Math.floor(k/8));
+    const piece=game.get(sq);
+    squares.push('<button data-action="trySquare" data-sq="'+sq+'" aria-label="'+sq+(piece?' '+side(piece.color)+' '+names[piece.type]:'')+'" class="'+((k%8+Math.floor(k/8))%2?'dark':'light')+'">'+
+      (piece?'<img src="'+pieceImage(piece.color+piece.type)+'" alt="">':'')+'</button>');
+  }
+  practice={node:n,game,from:null,solved:false};
+  dialog('Find the best move','<p>'+side(game.turn())+' to play. Select a piece and its destination.</p><div class="retryGrid">'+squares.join('')+'</div><div role="status" id="retryResult"></div><div class="footer">'+btn('reviewAt','Back to review','outline','','data-id="'+n.id+'"')+'</div>');
+}
+function trySquare(button){
+  const {game,node,from,solved}=practice;
+  if(solved)return;
+  const sq=button.dataset.sq;
+  if(game.get(sq)?.color===game.turn()){
+    practice.from=sq;
+    const dest=game.moves({square:sq,verbose:true}).map(m=>m.to);
+    for(const tile of modal.querySelectorAll('[data-sq]')){
+      tile.classList.toggle('pick',tile.dataset.sq===sq);
+      tile.classList.toggle('target',dest.includes(tile.dataset.sq));
+    }
+    $('retryResult').replaceChildren();
+    return;
+  }
+  if(!from)return;
+  const choices=game.moves({square:from,verbose:true}).filter(m=>m.to===sq);
+  if(choices.length>1){
+    $('retryResult').innerHTML=choices.map(m=>btn('tryPromotion',m.san,'outline','','data-uci="'+m.lan+'"')).join('');
+  }else if(choices.length)finishRetry(choices[0].lan);
+}
+function finishRetry(uci){
+  if(!practice||practice.solved)return;
+  const {game,node}=practice,m=game.move(uci),r=node.review;
+  practice.solved=true;
+  const target=modal.querySelector('[data-sq="'+m.to+'"]');
+  target.classList.add('pick');
+  for(const b of modal.querySelectorAll('[data-sq]')){
+    b.classList.remove('target');const p=game.get(b.dataset.sq);
+    b.innerHTML=p?'<img src="'+pieceImage(p.color+p.type)+'" alt="">':'';
+  }
+  const answer=r.solutions?.find(([u])=>u===uci);
+  const right=r.eligible.includes(uci);
+  const line=answer?.[1]||r.bestLine;
+  const reason=(right?answer:r.solutions?.[0])?.[2];
+  $('retryResult').innerHTML='<strong>'+esc(m.san)+(right?' is a best move.':' · Compare with the top line.')+'</strong>'+
+    '<p>'+esc(line)+'</p>'+(reason?'<p>'+esc(reason)+'</p>':'');
+}
+Object.assign(actions,{
+  review:()=>openReview(tree.current),
+  reviewAt:b=>openReview(tree.nodes.get(+b.dataset.id)),
+  retryMove:b=>tryMove(tree.nodes.get(+b.dataset.id)),
+  trySquare,tryPromotion:b=>finishRetry(b.dataset.uci)
+});
+
 function arrowEnabled(key){
   if(key==='threat')return options.threats;
   return options.arrows&&!options.muted.includes(key)&&(key!=='best'||options.arrowLimit>0);
@@ -654,13 +811,13 @@ function classificationKey(){
   }).join('');
   const stamps=keys=>keys.map(key=>'<span data-kind="'+key+'">'+
     stampSVG({tags:[key],tint:tagColor(key)},'key-'+key)+tagName(key)+'</span>').join('');
-  const history=['miss','missedWin'].map(key=>'<span>'+tagMarks([key])+tagName(key)+'</span>').join('');
+  const history=['missedWin','missedSave','missedMate','missedTactic'].map(key=>'<span>'+tagMarks([key])+tagName(key)+'</span>').join('');
   return dialog('Classification key',
     '<section class="classification"><div class="keyHeading"><h3>Arrows</h3><span>Tap a type to show or hide it</span></div>'+
     '<div class="arrowFilters" role="group" aria-label="Arrow filters">'+filters+'</div>'+
     '<h3>Move stamps</h3><p>Color shows accuracy. The cutout shows the move type.</p>'+
     '<div class="stampList">'+stamps(['best','excellent','good','great','inaccuracy','mistake','blunder','gift',
-      'brilliant','tricky','sacrifice','book','forced','waiting','dubious','zugzwang'])+'</div>'+
+      'brilliant','tricky','sacrifice','book','forced','waiting','prevention','zugzwang'])+'</div>'+
     '<h3>History only</h3><div class="historyList">'+history+'</div></section>'+
     '<div class="footer">'+btn('help','Guide & shortcuts','link','circle-question-mark')+'<div class="spacer"></div>'+btn('close','Done','primary')+'</div>',
     {keepSelection:true});
@@ -674,9 +831,9 @@ const settingsList=[
   ['arrowLimit','Best arrows',null,'Show up to five green arrows. Larger arrows rank higher. Arrows from the same piece share the strongest opacity.'],
   ['bookEnabled','Opening guide',null,'After the first move, show matching bookmarks for the side facing you.'],
   ['full','Full network',null,'Stockfish 19 Full downloads 79 MB. Lite starts faster and uses less memory.'],
-  ['depth','Search depth',[[10,'10 · Fast'],[14,'14 · Balanced'],[18,'18 · Deep'],[22,'22 · Extended']],'Target depth per position. Slow searches have a time limit.'],
+  ['depth','Search depth',[[13,'13 · Fast'],[14,'14 · Balanced'],[18,'18 · Deep'],[22,'22 · Extended']],'Target depth per position. Slow searches have a time limit.'],
   ['count','Recommendations',[[0,'0 · Off'],[1,'1 move'],[2,'2 moves'],[3,'3 moves'],[4,'4 moves'],[5,'5 moves']],'Show up to five strong moves in Stockfish order. This does not change arrows or the evaluation.'],
-  ['creative','Check tricky defenses',null,'Compare the top two replies to spot moves with only one good defense.'],
+  ['creative','Check tricky defenses',null,'Look for sound alternatives with few safe defenses and a tempting mistake. This can take extra time.'],
   ['theme','Board colors',[['slate','Rookery'],['carbon','Carbon'],['classic','Slate'],['forest','Forest'],['walnut','Walnut'],['graphite','Graphite']]],
   ['coords','Coordinates'],
   ['animate','Piece animation'],
@@ -706,7 +863,10 @@ function setOption(key,value){
     renderAnalysis();return;
   }
   if(key==='full'&&!value)releaseFull();
-  if(['depth','creative','full','bookEnabled'].includes(key))refresh(false);
+  if(['depth','creative','full','bookEnabled'].includes(key)){
+    if(key!=='bookEnabled'){stopReview();pendingTags.clear()}
+    refresh(false);
+  }
   else{document.body.dataset.theme=options.theme;renderBoard(false)}
 }
 modal.addEventListener('change',e=>{
@@ -776,31 +936,28 @@ Object.assign(actions,{
   help:()=>dialog('Guide & shortcuts',
     '<p>Click or drag a piece to move. Try a different move anywhere in the history to branch. Click the move notation in a suggestion to preview that exact point.</p>'+
     '<h3>Opening guide</h3><p>Your Favorites and both repertoires start empty. Star any line to keep it in Favorites. Bookmark a line for White or Black to use it as a guide when that side faces you. New boards open without moves. Use Move history to resume the last analysis. Search by name, ECO code or moves. Choose White or Black, then From start or Load position. From board lists continuations for the current position. Move history names the position or marks the last recognized opening. The book icon marks your guide move. Select a different continuation from the guide or open any study from Openings. The guide follows the position and turns off outside the repertoire. The score next to the book is for that move, while the bar shows the best engine score. All scores are from White’s perspective.</p>'+
-    '<h3>Move stamps</h3><p>Select a piece to see a stamp on each legal destination. The circle goes from green to yellow, orange and red as the move loses more of the evaluation. A pulsing dot means a score is pending. Hover for all tags, the score and the depth.</p>'+
-    '<p>An error keeps its accuracy symbol even when the move sets a trap or follows a book line. The crimson present marks a Gift. For strong moves, Brilliant takes priority over Tricky, then Sacrifice. The two last-move squares match the stamp type. History keeps the full set of tags, including missed chances.</p>'+
-    '<p class="gradeGuide">'+Object.keys(grades).map((k,i)=>'<span style="--tint:'+tagColor(k)+'"><i aria-hidden="true">'+tagGlyph(k)+'</i>'+tagName(k)+'<b>'+['0–0.20','0.21–0.35','0.36–0.60','0.61–1.20','1.21–2.50','Over 2.50'][i]+'</b></span>').join('')+'</p>'+
-    '<p>These estimates use the drop in evaluation in pawns from the best move for the side to play. A move keeping a lead of four pawns or more stays at least good, unless it misses forced mate. Mates are graded separately. Promotion squares show the strongest promotion, then each choice gets its own stamp.</p>'+
-    '<h3>Special move types</h3><p>Rookery uses local Stockfish scores and tactical rules. These estimates can differ from Chess.com and Lichess.</p>'+
-    [['gift','The single lowest-rated legal move, if it falls below Good. A full search of every move must confirm it. Tied scores at the bottom get no present.'],
-     ['missedWin','In history, a minus marks a move that gives up forced mate or a lead of at least 3.00 pawns and leaves at most 0.50.'],
-     ['miss','In history, a cross marks a missed tactical chance to gain a clear advantage in a position that stays close to equal.'],
-     ['great','A critical best move that beats every alternative by at least 1.20 pawns. Routine recaptures and immediate checkmates are excluded.'],
-     ['forced','There is exactly one legal move.'],
-     ['dubious','An inaccuracy involving a check, tactical idea or material offer.'],
-     ['zugzwang','In an ending with seven pieces or fewer, the opponent would gain at least a pawn of evaluation if allowed to pass.']].map(([k,s])=>'<div class="help-row">'+badge(k)+'<p>'+s+'</p></div>').join('')+
+    '<h3>Move stamps</h3><p>Select a piece to see the legal destinations. The fill follows accuracy, from green to red. A cutout shows the strongest verified idea. A small ≈ marks a provisional grade. A stamp can change when the search goes deeper.</p>'+
+    '<p class="gradeGuide">'+Object.keys(grades).map((k,i)=>'<span style="--tint:'+tagColor(k)+'"><i aria-hidden="true">'+tagGlyph(k)+'</i>'+tagName(k)+'<b>'+['≤ 1','≤ 2','≤ 5','≤ 10','≤ 20','> 20'][i]+'</b></span>').join('')+'</p>'+
+    '<p>These are comparison points lost against the best move. Rookery uses a curve that weighs changes near equality more heavily. Best also requires a gap of at most 0.10 pawn. Proven results and mates take priority.</p>'+
+    '<h3>Special moves</h3><p>Brilliant and Great both count as Best. Other tags describe the idea behind the grade. Book never cancels an error. Check Move review for the line and up to three decisions to retry.</p>'+
+    [['brilliant','A surprising Best move with a concrete payoff, such as an underpromotion that avoids stalemate or a sacrifice leading to mate.'],
+     ['great','A difficult Best move with a unique advantage. The runner-up costs at least ten comparison points or concedes a worse proven result.'],
+     ['tricky','An Excellent or Good alternative with few safe replies. A natural mistake gives up a serious advantage or allows an independently verified Brilliant follow-up.'],
+     ['sacrifice','A voluntary, compensated investment rated Good or better. Taking must be Best or forced, with a net loss after the exchanges. A Brilliant sacrifice uses cyan.'],
+     ['prevention','Stops a concrete plan or finds a defensive resource that holds the game.'],
+     ['zugzwang','Even the best legal reply is worse than passing. The local solver checks supported endings.'],
+     ['waiting','A quiet, reversible move that preserves an option while the opponent commits.'],
+     ['gift','A Blunder that moves a queen or rook where a sound immediate capture wins material.'],
+     ['book','Follows the active practice line or a continuation from its endpoint. Otherwise it follows the facing repertoire. Stars alone do not count.'],
+     ['forced','There is exactly one legal move. It receives no accuracy grade.']].map(([k,s])=>'<div class="help-row">'+badge(k)+'<p>'+s+'</p></div>').join('')+
+    '<h3>Review only</h3><p>A played error can receive one note. Choose the move in history and open Review to compare the two lines.</p>'+
+    [['missedWin','A winning continuation was available and the win slipped away.'],['missedSave','A defensive resource could have held the game.'],['missedMate','A short forced mate was missed, but the position is still winning.'],['missedTactic','A concrete combination was available to win material.']].map(([k,s])=>'<div class="help-row">'+badge(k)+'<p>'+s+'</p></div>').join('')+
     '<h3>Recommendations</h3><p>Choose 0–5 moves in Settings. Rookery lists the strongest continuations for the side to play, in Stockfish order. It leaves slots empty when the remaining moves lose more than 0.60 pawns or miss a forced mate. Only an unrestricted search can supply a recommendation.</p>'+
     '<h3>Reading the arrows</h3><p>The Best arrows slider sets a limit of 0–5 green arrows. Only moves graded Good or better qualify. Wider green arrows rank higher. Arrows from the same piece share the strongest opacity. At zero, only tactical arrows remain. Select a piece to focus its arrows. Arrows of the same color can branch as you drag. Different colors leave the piece separately. Opposing captures curve around each other. Arrowheads stop at stamps, and diagonal stripes show where a shaft passes through. In Settings, choose an Arrow border width and turn Dynamic arrow borders on to vary the outline by square.</p>'+
-    '<h3>Threats</h3><p>Toggle Threats or press T. The red arrows show what the opponent could play if you did nothing. Stockfish looks for the strongest move and up to two close forcing alternatives. A quiet move can be the best plan. In check, red arrows point from the attackers to your king. This search leaves the evaluation and move history alone.</p>'+
+    '<h3>Threats</h3><p>Toggle Threats or press T. The red arrows show what the opponent could play if you did nothing. Stockfish checks for forcing moves or material gains. In check, red arrows point from the attackers to your king. This search leaves the evaluation and move history alone.</p>'+
     '<p>Open Key below the board and select an arrow type to show or hide it. Special labels take priority over green. Positive scores favor White. M2 means mate in two.</p>'+
-    [['best','One of Stockfish’s leading moves. Compare the scores to see how close they are.'],
-    ['brilliant','A near-best piece offer with compensation. Stockfish must take the piece in its main line or confirm a top-rated capture.'],
-    ['sacrifice','A move graded Good or better that offers material after recaptures. A separate Stockfish search must rate taking it Best or Brilliant for the opponent. A Brilliant offer gets its own grade instead of a flame.'],
-    ['tricky','A fork, mate threat, discovered or double check, check with at most two replies, or a new attack on the queen. En passant and underpromotion need a tactic too. A quiet move can also qualify if the next defense loses at least 1.10 pawns compared with the best reply.'],
-    ['book','In regular analysis, Book marks moves from the repertoire facing you, including replies. Stars alone do not count. In practice, only the chosen line counts until its final position. From there, Book can follow any catalog line that continues from that position.'],
-    ['waiting','A quiet, reversible move within 0.20 pawns of both the best move and a hypothetical pass. This is an estimate of a waiting move, independent of the player’s intent.']].map(([kind,s])=>'<div class="help-row">'+badge(kind)+'<p>'+s+'</p></div>').join('')+
-    '<p>Rookery assigns the labels with tactical rules. They are estimates and can change as the engine searches. The main search refines the initial Lite estimates.</p>'+
     '<h3>Keyboard</h3>'+[['Previous / next','Left / Right'],['First / last','Home / End'],['Play or pause','Space'],['Flip board','F'],['Toggle arrows','A'],['Toggle move stamps','C or G'],['Toggle threats','T'],['Toggle engine','E'],['Opening repertoire','O'],['Focus mode','Z'],['Exit preview or focus','Esc']].map(([n,k])=>'<div class="row">'+n+'<kbd>'+k+'</kbd></div>').join('')+
-    '<h3>About</h3><p>Stockfish 19 runs locally in your browser. Stamps and tags share a Lite search. Threats use a separate search. Choose the Lite or Full network in settings. The current board and settings save on this device. Export a PGN to keep a separate copy.</p>'+
+    '<h3>About</h3><p>Stockfish 19 runs locally in your browser. Stamps, arrows and review share the selected network. Threats use a separate search. Choose the Lite or Full network in settings. The current board and settings save on this device. Export a PGN to keep a separate copy.</p>'+
     '<div class="footer">'+btn('credits','Open-source credits','link')+'<div class="spacer"></div>'+btn('close','Done','primary')+'</div>'),
   credits:()=>dialog('Open-source credits',
     '<h3>Stockfish 19</h3><p>Stockfish by T. Romstad, M. Costalba, J. Kiiski, G. Linscott and contributors. Stockfish.js 19.0.2 by Nathan Rugg and Chess.com, LLC. Lite network by Chris Bao. Distributed unmodified under <a href="licenses/GPL-3.0.txt" target="_blank">GPLv3</a>. <a href="https://github.com/nmrugg/stockfish.js/tree/v19.0.2" target="_blank" rel="noopener">Corresponding source and build instructions</a>.</p>'+

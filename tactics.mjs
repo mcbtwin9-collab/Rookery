@@ -1,6 +1,6 @@
 import {Chess} from './lib/chess.mjs';
 
-import {accuracy,accepted,recommendable,sound} from './hints.mjs';
+import {accuracy,assess,lossOf,points,recommendable,sound} from './hints.mjs?v=56f514b1c2d0';
 
 export const names={p:'pawn',n:'knight',b:'bishop',r:'rook',q:'queen',k:'king'};
 export const side=c=>c==='w'?'White':'Black';
@@ -54,10 +54,10 @@ export function facts(before,m,full,existingMates){
   if(!mate){
     const replies=after.moves({verbose:true});
     for(const take of replies){
-      if(!take.captured||take.promotion)continue;
+      if(!take.captured)continue;
       const direct=take.to===m.to||take.isEnPassant()&&m.isBigPawn();
-      if(!direct&&(take.captured==='p'||before.isAttacked(take.to,them)))continue;
-      const raw=values[take.captured]-gain(m);
+      if(!direct&&take.captured==='p'&&before.isAttacked(take.to,them)&&!before.isAttacked(take.to,us))continue;
+      const raw=gain(take)-gain(m);
       if(raw<=0)continue;
       const loss=raw-exchange(take.after,take.to);
       if(loss<=0)continue;
@@ -80,14 +80,14 @@ export function facts(before,m,full,existingMates){
   const targetsHeavy=newTargets.find(p=>p.type==='q'&&m.piece!=='q');
   // A special move is not a tactic on its own. En passant and
   // underpromotions still qualify when they create a concrete threat.
-  const tricky=!!(threat||fork||discovered||doubleCheck||forcing||targetsHeavy);
+  const tactical=!!(threat||fork||discovered||doubleCheck||forcing||targetsHeavy);
   // Test only reversible, nonforcing moves against the pass evaluation.
   const home=us==='w'?'1':'8';
-  const quiet=!tricky&&!check&&!offer&&!targets.length&&!m.captured&&m.piece!=='p'&&
+  const quiet=!tactical&&!check&&!offer&&!targets.length&&!m.captured&&m.piece!=='p'&&
     !before.isCheck()&&!before.isAttacked(m.from,them)&&!after.isAttacked(m.to,them)&&
     !('bn'.includes(m.piece)&&m.from[1]===home)&&!['d4','d5','e4','e5'].includes(m.to)&&
     before.fen().split(' ')[2]===m.after.split(' ')[2]&&!after.isStalemate();
-  return {m,targets,newTargets,offer,offers,fork,check,mate,threat,discovered,doubleCheck,forcing,tricky,quiet};
+  return {m,targets,newTargets,offer,offers,fork,check,mate,threat,discovered,doubleCheck,forcing,tactical,quiet};
 }
 export function inspect(fen,previous=''){
   const g=new Chess(fen);
@@ -96,6 +96,7 @@ export function inspect(fen,previous=''){
   const existingMates=moves.filter(m=>m.san.endsWith('#')).map(m=>m.san);
   for(const m of moves){
     const f=facts(g,m,true,existingMates);
+    f.develops=['n','b'].includes(m.piece)&&m.from[1]===(m.color==='w'?'1':'8');
     f.immediateTake=!!m.captured&&previous.slice(2,4)===m.to;
     map.set(m.lan,f);
   }
@@ -107,70 +108,162 @@ export function variation(fen,pv){
     const number=g.moveNumber();
     try{
       const m=g.move(u);
-      line.push({number,san:m.san,from:m.from,to:m.to,piece:m.piece,captured:m.captured,color:m.color,uci:m.lan,fen:g.fen()});
+      line.push({number,san:m.san,from:m.from,to:m.to,piece:m.piece,promotion:m.promotion,captured:m.captured,color:m.color,uci:m.lan,fen:g.fen()});
     }catch{break}
   }
   return line;
 }
-// A missed win needs a real change of outcome. A missed tactic needs
-// evidence that one concrete resource would have won a clear advantage.
-// These are facts for the review of a played move, never accuracy grades.
-function opportunity(row,first,second,topFacts,grade){
-  if(!grade||sound(grade)||!topFacts||!(first.depth>=9)||row.depth!==first.depth)return;
-  const score=value(row),best=value(first);
-  if((first.mate>0||best>=300)&&score<=50)return 'missedWin';
-  if(first.mate||row.mate||best<125||best>=300||Math.abs(score)>50||
-     !second||second.depth!==first.depth||value(second)>50||best-value(second)<120)return;
-  if(topFacts.tricky||topFacts.check||topFacts.m.captured||topFacts.m.promotion)return 'miss';
+export function agrees(r,check){
+  return r.samples?.length===3&&r.samples.every(s=>check(s.move,s.best,s.grade,s.second));
 }
-// Use the same evidence for candidate cards, history, stamps and arrows.
-export function classify(row,f,first,passScore,second,legalCount,topFacts){
-  const u=row.pv[0],reply=row.pv[1],score=value(row),best=value(first);
-  const base={u,reply,score,cp:row.cp,mate:row.mate,depth:row.depth,rank:row.index,analyzed:!!f};
-  if(!f)return {...base,kind:'best'};
-  const grade=accuracy({u:first.pv[0],score:best,mate:first.mate},base);
-  const forced=legalCount===1;
-  const comparable=row.depth===first.depth&&best-score<=32&&score>=-30&&(!first.mate||row.mate===first.mate);
-  // Taking the offered piece must be a real engine line. A merely legal
-  // capture of an unrelated hanging piece cannot earn a brilliancy.
-  const selected=f.offers?.find(o=>o.take===reply);
-  const offer=[selected,f.verified].find(o=>o&&o.piece!=='p'&&(o.loss>=2||row.mate>0));
-  const brilliant=!!(!forced&&!f.mate&&row.depth>=9&&comparable&&offer&&
-    (f.check||f.fork||f.threat||score>=45||row.mate>0));
-  const tricky=!!(f.tricky&&!f.mate&&!forced);
-  const sacrifice=!forced&&!brilliant&&best-score<=60&&accepted({...base,offer:f.verified},grade);
-  const gap=second?best-value(second):0;
-  const standout=!!(!forced&&second&&first.depth>=9&&second.depth===first.depth&&
-    u===first.pv[0]&&second.pv[0]!==u&&
-    !sound(accuracy(base,{u:second.pv[0],score:value(second),mate:second.mate})));
-  const great=standout&&!brilliant&&!f.mate&&!f.immediateTake&&best>=-50&&value(second)<150&&gap>=120;
-  const dubious=grade==='inaccuracy'&&!!(f.offer||tricky||f.check);
-  const zugzwang=!!f.zugzwang&&sound(grade);
-  const waiting=!!(!forced&&!standout&&!zugzwang&&f.quiet&&grade==='best'&&!row.mate&&!first.mate&&
-    Number.isFinite(passScore)&&Math.abs(score-passScore)<=20);
-  const kind=brilliant?'brilliant':tricky?'tricky':sacrifice?'sacrifice':'best';
-  return {...base,kind,tricky,waiting,forced,great,dubious,zugzwang,
-    opportunity:opportunity(row,first,second,topFacts,grade),
-    offer:brilliant?offer:sacrifice?f.verified:null};
+export function stableSound(r){
+  return r.proof?sound(r.grade):agrees(r,(_,b,g)=>sound(g));
 }
-export function candidates(fen,map,rows,count=4,passScore){
-  const main=rows.filter(r=>!r.extra&&!r.limited&&map.has(r.pv[0])&&Number.isFinite(value(r)))
-    .sort((a,b)=>value(b)-value(a)||a.index-b.index);
-  const first=main[0],seen=new Set(),out=[];
-  const limit=Math.max(0,Math.min(5,Math.trunc(count)));
-  for(const row of main){
-    if(out.length>=limit)break;
-    const u=row.pv[0],f=map.get(u);
-    if(row.depth!==first.depth||seen.has(u))continue;
-    const pick=classify(row,f,first,passScore,main[1],map.size,map.get(first.pv[0]));
-    if(!recommendable({u:first.pv[0],score:value(first),mate:first.mate},pick))continue;
-    seen.add(u);
-    const line=variation(fen,row.pv.slice(0,20));
-    if(!line.length)continue;
-    const explanation=explain({...pick,f:{...f,offer:pick.offer}},line);
-    out.push({...pick,line,explanation});
+export function material(line){
+  return line.reduce((sum,m,i)=>sum+(i%2?-1:1)*gain(m),0);
+}
+// Include off-square recoveries and intermediate checks. Stop only at
+// a settled exchange, a terminal result, or two quiet plies.
+export function settle(line){
+  if(line.length<2)return;
+  let stop=2,quiet=0;
+  for(let i=2;i<Math.min(line.length,15);i++){
+    const m=line[i];
+    if(m.captured||m.promotion||/[+#]$/.test(m.san)){quiet=0;stop=i+1}
+    else if(++quiet===2)break;
   }
-  return out;
+  const last=new Chess(line[stop-1].fen);
+  if(quiet<2&&!last.isCheckmate()&&!last.isDraw())return;
+  return -material(line.slice(0,stop));
+}
+const short=line=>line.slice(0,6).map(m=>m.san).join(' ');
+export function tempting(m,prev){
+  if(!m)return '';
+  if(m.captured&&m.to===prev?.to&&prev.captured)return 'recaptures on '+m.to;
+  if(m.promotion==='q')return 'promotes to a queen';
+  if(m.captured&&values[m.captured]>=values[m.piece])return 'appears to win the '+names[m.captured];
+  const develops='bn'.includes(m.piece)&&m.from[1]===(m.color==='w'?'1':'8');
+  if(m.san.endsWith('+'))return develops?'develops with check':'gives check';
+  if(m.captured)return 'takes the '+names[m.captured]+' on '+m.to;
+  if(develops)return 'develops the '+names[m.piece];
+  if(m.san.startsWith('O-O'))return 'castles';
+  if(m.piece==='p'&&'de'.includes(m.to[0])&&'45'.includes(m.to[1]))return 'claims space in the center';
+  return '';
+}
+function shortGain(r){
+  const line=r.line.slice(0,7);
+  let end=0;
+  for(let i=0;i<line.length;i++)if(line[i].captured||line[i].promotion)end=i+1;
+  if(!end||end===line.length&&!line.at(-1).san.endsWith('#'))return 0;
+  return material(line.slice(0,end));
+}
+function saves(best,other){
+  return best.result==='D'&&other.result==='L'||
+    points(best)>=45&&points(best)<=55&&points(other)<=25;
+}
+function missed(best,r,tf){
+  if(!agrees(r,(_,b,g)=>g&&!sound(g)&&b.pv[0]===best.u))return {};
+  const attack=best.mate>0||tf.tactical||tf.check||tf.m.captured||tf.m.promotion;
+  const won=shortGain(best);
+  return {
+    lostWin:agrees(r,(m,b)=>b.result==='W'&&m.result&&m.result!=='W'||
+      points(b)>=75&&points(m)<=55&&(attack||won>=2||b.result==='W'||b.cp>=400)),
+    lostSave:!!best.e.rescue&&agrees(r,(m,b)=>saves(b,m)),
+    lostMate:agrees(r,(m,b)=>b.mate>0&&b.mate<=5&&!m.mate&&points(m)>=75),
+    lostTactic:!best.mate&&attack&&won>=2&&won-shortGain(r)>=2&&
+      (tf.tactical||tf.check||tf.m.promotion||best.line.slice(0,6).filter(m=>m.captured).length>=2)&&
+      agrees(r,(m,b)=>lossOf(b,m)>5&&points(b)>=55&&points(m)<75)
+  };
+}
+export function baseEvidence(rows,ctx){
+  const {map}=ctx,first=rows[0],next=rows[1],tf=map.get(first.u),e=first.e;
+  if(map.size<2)return;
+  for(const r of rows){
+    const f=map.get(r.u),m=f.m;
+    r.e.piece=m.piece;
+    const queen=m.promotion&&m.promotion!=='q'&&rows.find(t=>t.u===r.u.slice(0,4)+'q');
+    if(queen&&agrees(queen,(a,b)=>points(b)>=75&&points(a)<=55)){
+      Object.assign(r.e,{paradox:true,payoff:true,difficult:true,routine:false,basedOnOffer:false});
+      r.reason=m.san+' keeps the win. Promoting to a queen allows '+short(queen.line.slice(1))+
+        (queen.line.some(x=>new Chess(x.fen).isStalemate())?' and stalemate.':' and gives up the win.');
+      r.comparison=short(queen.line);
+    }
+    if(r!==first&&f.offers.length&&first.cp>=400&&first.cp-r.cp>60)r.unsupported=true;
+  }
+  if(!next)return;
+  const plausible=rows.slice(1).filter(r=>tempting(r.line[0])||r.line[0].piece==='k'||r.rank<=3);
+  const gap=agrees(first,(m,b,g,s)=>g==='best'&&s&&(lossOf(b,s)>=10||b.result&&s.result&&points(b)>points(s)));
+  const alt=plausible.find(r=>agrees(r,(m,b)=>saves(b,m))&&
+    (ctx.inCheck||ctx.ending||r.mate<0||r.line.slice(1,6).some(x=>x.captured||x.promotion||x.san.endsWith('+'))));
+  if(gap&&alt&&(!tf.immediateTake||tf.check||tf.threat)&&
+    (!tf.m.captured||tf.check||tf.m.piece==='k')&&(ctx.ending||ctx.inCheck||alt.mate<0||tf.check||tf.quiet)){
+    e.rescue=true;
+    first.defense='This holds the position. '+short(alt.line)+' would leave '+side(tf.m.color)+' losing.';
+    first.comparison=short(alt.line);
+  }
+  const routine=tf.mate||tf.immediateTake||tf.m.captured&&!tf.offer&&gain(tf.m)>=values[tf.m.piece]||
+    tf.m.promotion==='q'&&!tf.offer;
+  const quietMate=first.mate>=2&&first.mate<=5&&!tf.check&&!tf.m.captured&&!tf.m.promotion&&
+    first.line.at(-1)?.san.endsWith('#')&&agrees(first,(m,b,g,s)=>b.mate>1&&s&&!s.mate&&points(s)<=55)&&!ctx.inCheck;
+  if(quietMate&&plausible.length){
+    Object.assign(e,{paradox:true,payoff:true,difficult:true,routine:false,basedOnOffer:false});
+    first.reason=tf.m.san+' forces mate without giving check. '+short(next.line)+' lets the defender escape.';
+    first.comparison=short(next.line);
+  }
+  if(!gap||!plausible.length)return;
+  e.unique=true;e.gap=lossOf(first,next);
+  e.resultGap=!!(first.result&&next.result&&points(first)>points(next));
+  e.routine??=!!routine;
+  const hidden=!!(tf.discovered||tf.offer||tf.threat||quietMate||tf.fork||
+    tf.quiet&&next.line.slice(1,5).some(m=>m.captured||m.san.endsWith('+'))||
+    first.line.slice(2,6).some(m=>m.color===tf.m.color&&(m.san.endsWith('+')||m.promotion)));
+  e.difficult||=hidden&&!tf.immediateTake;
+  first.comparison||=short(next.line);
+}
+export function classify(r,first,map,final){
+  const f=map.get(r.u),e={...r.e};
+  if(final&&map.size>1)Object.assign(e,missed(first,r,map.get(first.u)));
+  const verdict=assess(r,first,map.size,r.samples.map(s=>s.grade),e,r.proof);
+  const {samples,pv,...pick}=verdict;
+  pick.analyzed=final;
+  pick.samples=samples.map(s=>[s.move.depth,s.best.mate?'M'+s.best.mate:s.best.cp,s.move.mate?'M'+s.move.mate:s.move.cp,s.grade]);
+  pick.bestLine=short(first.line);
+  const offer=pick.sub.includes('sacrifice')||pick.title==='brilliant'?r.offer:null;
+  pick.offer=offer;
+  let explanation=pick.reason||explain({...pick,f:{...f,offer}},r.line);
+  if(pick.opportunity==='missedWin'&&r.line.some(m=>new Chess(m.fen).isStalemate())){
+    explanation=short(r.line)+' leaves the opponent with no legal move and no check. Stalemate turns a win into a draw.';
+  }
+  if(pick.prevention)explanation+=' '+pick.defense;
+  if(pick.tricky)explanation+=' '+pick.trapText;
+  if(r.poison&&!offer)explanation+=' '+r.poison;
+  if(!sound(pick.grade)&&pick.grade&&first.line[0].piece==='k'&&!f.check&&f.m.piece==='p'&&
+     first.line[0].san[0]==='K'&&new Chess(f.m.before).isCheck()&&
+     /[KQkq]/.test(f.m.after.split(' ')[2].replace(f.m.color==='w'?/[kq]/g:/[KQ]/g,''))){
+    explanation+=' Blocking the check keeps castling rights, but moving the king is stronger here.';
+  }
+  if(pick.gift){
+    const m=f.m,take=pick.captureLine.split(' ')[1];
+    explanation=take+' takes the '+names[m.piece]+' on '+m.to+'. '+side(m.color)+' loses '+e.netLoss+
+      (e.netLoss===1?' point':' points')+' of material after exchanges.';
+  }
+  if(pick.great&&!pick.prevention&&pick.comparison)explanation+=' Compare '+pick.comparison+'.';
+  if(pick.waiting&&pick.option)explanation+=' '+pick.option;
+  if(pick.unsupported)explanation+=' This line gives up material without a verified return.';
+  if(!sound(pick.grade)&&!pick.forced&&pick.grade){
+    if(r.claim)explanation+=' You can claim a draw before playing.';
+    else if(r.u!==first.u){
+      if(pick.opportunity==='missedSave')explanation+=' '+first.line[0].san+' holds the draw.';
+      if(pick.opportunity==='missedMate'||pick.opportunity==='missedWin'&&first.mate>0)explanation+=' There was mate in '+first.mate+'.';
+      explanation+=' Try '+pick.bestLine+' instead.';
+    }
+  }
+  if(pick.grade==='excellent'&&r.mate>first.mate&&first.mate>0)explanation+=' '+first.line[0].san+' mates faster, in '+first.mate+'.';
+  pick.explanation=explanation;
+  return pick;
+}
+export function candidates(ranked,count=5){
+  return ranked.filter(r=>recommendable(ranked[0],r)).slice(0,Math.max(0,Math.min(5,count)));
 }
 function explain(p,line){
   const f=p.f,{m,offer,fork,targets,newTargets}=f;
@@ -186,7 +279,7 @@ function explain(p,line){
   if(p.forced)text.push(m.san+' is the only legal move.');
   else if(p.great)text.push(m.san+' is the only strong move here. Every alternative gives the opponent a much better position.');
   if(p.zugzwang){
-    text.push(they+' would be better off passing. Every legal reply weakens the position at this depth.');
+    text.push(they+' would be better off passing. Every legal reply concedes a worse result.');
     if(reply&&next)text.push('After '+reply.san+', '+next.san+' '+effect(next,reply)+'.');
   }else if(p.waiting){
     text.push(m.san+' keeps the evaluation close to what it would be if '+who+' passed, leaving '+they+' to commit first.');
@@ -225,7 +318,11 @@ function explain(p,line){
     if(reply&&next)text.push('After '+reply.san+', '+next.san+' '+effect(next,reply)+'.');
     else if(reply)text.push(they+' can answer with '+reply.san+'.');
   }
-  if(offer?.takeGrade&&reply?.uci===offer.take)text.push('Stockfish rates '+offer.san+' '+(offer.takeGrade==='best'?'Best':'Brilliant')+' for '+they+'.');
+  if(offer&&(m.isKingsideCastle()||m.isQueensideCastle())){
+    const rook=(m.isKingsideCastle()?'f':'d')+m.to[1];
+    text.push('Castling brings the rook to '+rook+' and puts the king out of the center.');
+  }
+  if(offer?.takeGrade&&!offer.forced&&reply?.uci===offer.take)text.push('Stockfish rates '+offer.san+' '+(offer.takeGrade==='best'?'Best':'Brilliant')+' for '+they+'.');
   if(p.mate>0&&!text.join('').includes('#'))text.push('Stockfish finds mate in '+p.mate+'.');
   if(p.mate<0)text.push(they+' has a forced mate in '+Math.abs(p.mate)+'.');
   return text.join(' ');
@@ -248,7 +345,7 @@ function positional(m,targets){
   if(development)return subject+' brings a piece off the back rank.';
   if(m.piece==='p')return m.san+' gains space on the '+(m.to[0]<'e'?'queenside':'kingside')+'.';
   if(m.piece==='r')return subject+' places the rook on the '+m.to[0]+'-file.';
-  return subject+' is Stockfish’s choice in this line.';
+  return cap(pc)+' moves from '+m.from+' to '+m.to+'.';
 }
 function effect(next,reply){
   if(next.san.endsWith('#'))return 'delivers checkmate';

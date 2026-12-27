@@ -1,7 +1,9 @@
 import {Chess} from './lib/chess.mjs';
-import {passPosition} from './study.mjs';
-import {accuracy,sound} from './hints.mjs';
-import {inspect, facts, classify, candidates, value, variation} from './tactics.mjs';
+import {passPosition} from './study.mjs?v=e48ded05d0f9';
+import {exact,invert} from './endings.mjs?v=625cd2197527';
+import {S,narrow} from './rules.mjs?v=77b006428516';
+import {accuracy,sound,points,lossOf,recommendable} from './hints.mjs?v=56f514b1c2d0';
+import {inspect, baseEvidence, classify, candidates, value, variation, agrees, stableSound, settle, tempting, names, values, material} from './tactics.mjs?v=344f613ab807';
 
 export function parseInfo(text) {
   const m=text.match(/^info depth (\d+).*? multipv (\d+) score (cp|mate) (-?\d+)(.*?) pv ([a-h][1-8][a-h][1-8][qrbn]?(?: [a-h][1-8][a-h][1-8][qrbn]?)*)/);
@@ -34,7 +36,7 @@ export class Search {
         if(line.startsWith('bestmove')){
           clearTimeout(timer);
           this.handle=null;
-          if(!complete.length)complete=rows.filter(Boolean);
+
           if(!complete.length)return reject(Error('No legal variation was returned.'));
           resolve(complete);return;
         }
@@ -43,7 +45,7 @@ export class Search {
         if(!row)return;
         if(row.depth!==highest){rows=[];highest=row.depth}
         rows[row.index-1]=row;
-        if(row.index===n&&rows.filter(Boolean).length===n){
+        if(row.index===n&&rows.filter(Boolean).length===n&&new Set(rows.map(r=>r.pv[0])).size===n){
           complete=rows.slice();
           progress?.(complete);
         }
@@ -54,206 +56,405 @@ export class Search {
     });
   }
 }
-function ranking(rows,map,passScore,final=false){
-  const topFacts=map?.get(rows[0].pv[0]);
-  const legalCount=map?.size;
-  const completeField=final&&rows.length===legalCount&&rows.every(r=>map.has(r.pv[0]));
-  return rows.map(r=>({
-    ...classify(r,map?.get(r.pv[0]),rows[0],passScore,rows[1],legalCount,topFacts),
-    completeField,legalCount:completeField?legalCount:undefined
-  }));
+const follow=(position,u)=>position+(position.includes(' moves ')?' ':' moves ')+u;
+const notation=line=>line.slice(0,6).map(m=>m.san).join(' ');
+const id=fen=>fen.split(' ').slice(0,4).join(' ');
+const legal=g=>new Map(g.moves({verbose:true}).map(m=>[m.lan,m]));
+const size=g=>g.board().flat().filter(Boolean).length;
+const stableBest=r=>r.proof?r.grade==='best':agrees(r,(_,b,g)=>g==='best');
+const belowBest=r=>agrees(r,(_,b,g)=>g==='excellent'||g==='good');
+function passable(g,repeated=false){
+  const f=g.fen().split(' ');
+  return !repeated&&f[3]==='-'&&+f[4]<80&&passPosition(g);
 }
-async function waitingReference(engine,fen,rows,map){
-  const best=rows[0];
-  if(!best||best.depth<8||best.mate||!rows.some(r=>value(best)-value(r)<=20&&map.get(r.pv[0])?.quiet))return;
-  const pass=passPosition(new Chess(fen));
-  if(!pass)return;
-  try{
-    // Reversing the turn also reverses the sign of a UCI evaluation.
-    const [row]=await engine.run('position fen '+pass,1,Math.min(best.depth,11),550);
-    if(row&&!row.mate&&row.depth===Math.min(best.depth,11))return -value(row);
-  }catch{} // A missing optional reference must not erase the main analysis.
-}
-// Verify the opponent's choice in a fresh, unrestricted MultiPV search.
-// Scores stay in the defender's perspective here, even when Black captures.
-export function bestCapture(f,replies){
-  const rows=replies.filter(r=>!r.extra&&!r.limited&&Number.isFinite(value(r)))
-    .sort((a,b)=>value(b)-value(a)||a.index-b.index);
-  const best=rows[0];
-  if(!best||best.depth<8)return null;
-  const g=new Chess(f.m.after);
-  for(const row of rows){
-    if(row.depth!==best.depth)continue;
-    const offer=f.offers.find(o=>o.take===row.pv[0]);
-    if(!offer)continue;
-    const m=g.moves({verbose:true}).find(m=>m.lan===offer.take);
-    if(!m?.captured)continue;
-    const capture=classify(row,facts(g,m,true),best);
-    const grade=capture.kind==='brilliant'?'brilliant':accuracy({u:best.pv[0],score:value(best),mate:best.mate},capture);
-    if(grade==='best'||grade==='brilliant')return {...offer,takeGrade:grade,takeDepth:row.depth};
+function context(job){
+  const g=new Chess(job.fen),map=inspect(job.fen,job.moves.at(-1));
+  const position='position fen '+job.root+(job.moves.length?' moves '+job.moves.join(' '):'');
+  const game=new Chess(job.root),seen=new Map([[id(game.fen()),1]]);
+  for(const u of job.moves){
+    const m=game.move(u);
+    if(m.piece==='p'||m.captured)seen.clear();
+    const key=id(m.after);
+    seen.set(key,1+(seen.get(key)||0));
   }
-  return null;
+  return {g,map,position,seen,repeated:[...seen.values()].some(n=>n>1),inCheck:g.isCheck(),ending:size(g)<=7,job};
 }
-async function verifyOffers(engine,position,rows,map){
-  const ref=rows[0],best={u:ref.pv[0],score:value(ref),mate:ref.mate};
-  for(const row of rows){
-    const f=map.get(row.pv[0]);
-    if(map.size===1||!f?.offers.length||row.depth!==ref.depth||value(ref)-value(row)>60)continue;
-    const pick=classify(row,f,ref);
-    if(pick.kind==='brilliant'||!sound(accuracy(best,pick)))continue;
-    const next=position+(position.includes(' moves ')?' ':' moves ')+pick.u;
-    const n=Math.min(5,new Chess(f.m.after).moves().length);
-    try{
-      const replies=await engine.run(next,n,Math.min(14,Math.max(10,ref.depth)),ref.depth>10?1300:550);
-      f.verified=bestCapture(f,replies);
-    }catch{f.verified=null}
+// Keep complete, comparable depth checkpoints. Reject missing or illegal PVs.
+async function search(engine,position,g,n,depth,ms,progress,seen=new Map(),restrict=[]){
+  const moves=legal(g),windows=[],proofs=new Map(),count=size(g);
+  const claim=seen.get(id(g.fen()))>=3||g.isDrawByFiftyMoves();
+  for(const [u,m] of moves){
+    if(m.san.endsWith('#'))proofs.set(u,'W');
+    else if((seen.get(id(m.after))||0)>=4||+m.after.split(' ')[4]>=150)proofs.set(u,'D');
+    else if(count<=4||count<=5&&m.captured)proofs.set(u,invert(exact(new Chess(m.after))));
   }
-}
-// A quiet ending can put the other player in zugzwang. Check that having
-// to move actually hurts them by comparing two searches at equal depth.
-async function checkZugzwang(engine,rows,map){
-  const first=rows[0];
-  if(!first||first.depth<8||map.size<2)return;
-  for(const r of rows){
-    if(value(first)-value(r)>60)break;
-    const f=map.get(r.pv[0]);
-    if(!f||f.check||f.tricky||f.offer||f.m.captured||f.m.promotion||f.targets.length)continue;
-    const after=new Chess(f.m.after);
-    if(after.board().flat().filter(Boolean).length>7)return;
-    const pass=passPosition(after);
-    if(!pass||after.moves().length<2)continue;
-    try{
-      const depth=Math.min(12,first.depth);
-      const [reply]=await engine.run('position fen '+after.fen(),1,depth,300);
-      const [skip]=await engine.run('position fen '+pass,1,depth,300);
-      if(reply.depth!==depth||skip.depth!==depth)continue;
-      // A forced win in both cases is not evidence of zugzwang.
-      const actual=-value(reply),passed=value(skip);
-      f.zugzwang=actual-passed>=100&&actual>-150&&passed<150;
-    }catch{f.zugzwang=false}
+  let field;
+  function collect(){
+    const out=[];
+    for(const r of field||[]){
+      const samples=windows.map(({best,second,by})=>{
+        const move=by.get(r.u);
+        return {move,best,second,grade:accuracy(best,move)};
+      });
+      const last=samples.at(-1);
+      const proof=!!(r.result&&last.best.result&&r.result!==last.best.result||r.mate===1&&moves.get(r.u).san.endsWith('#'));
+      const ready=windows.length===3&&windows[0].d>=11;
+      const line=variation(g.fen(),r.pv.slice(0,20));
+      if(!line.length)continue;
+      const valid=line.length===Math.min(20,r.pv.length);
+      out.push({...r,grade:last.grade,line,rank:out.length+1,e:{},proof,
+        samples:ready&&valid&&samples.every(s=>s.move&&s.grade)?samples:[last],
+        legalCount:moves.size,completeField:moves.size===n,claim:!!last.best.claim});
+    }
+    return out;
   }
-}
-// A short full-width pass runs on a separate Lite worker. The principal
-// analysis retains its normal depth, network, time budget and tactical probes.
-export async function scan(worker,job,emit){
-  const {fen,root,moves}=job;
-  const legal=new Set(new Chess(fen).moves({verbose:true}).map(m=>m.lan));
-  if(!legal.size){emit({quick:[],done:true});return}
-  const position='position fen '+root+(moves.length?' moves '+moves.join(' '):'');
-  const engine=new Search(worker);
-  const publish=(rows,map,done=false,passScore)=>{
-    if(new Set(rows.map(r=>r.pv[0])).size===legal.size&&rows.every(r=>legal.has(r.pv[0])))
-      emit({quick:ranking(rows,map,passScore,done),done});
+  const read=rs=>{
+    const d=rs[0].depth;
+    if(rs.length!==n||rs.some(r=>r.depth!==d||!moves.has(r.pv[0])||r.mate===0))return;
+    const list=rs.map(r=>{
+      const u=r.pv[0],m=moves.get(u),repetition=(seen.get(id(m.after))||0)>=2;
+      let result=proofs.get(u);
+      if((repetition||+m.after.split(' ')[4]>=100)&&result!=='W')result='D';
+      return {...r,u,result,score:result==='D'?0:value(r),...(result==='D'?{cp:0,mate:undefined}:{})};
+    }).sort((a,b)=>b.score-a.score||a.index-b.index);
+    if(windows.at(-1)?.d!==d-1)windows.length=0;
+    const best=claim&&list[0].score<0?{cp:0,score:0,result:'D',claim:true,depth:d,pv:[]}:list[0];
+    windows.push({d,best,second:list[1],by:new Map(list.map(x=>[x.u,x]))});
+    if(windows.length>3)windows.shift();
+    field=list;
+    if(progress&&[3,6,9,11,12,13,14,16,18,20,22].includes(d))progress(collect());
   };
-  const all=await engine.run(position,legal.size,9,2000,[],rows=>{
-    if(rows[0].depth===3||rows[0].depth===6||rows[0].depth===8)publish(rows);
-  });
-  const scores=new Map(all.filter(r=>legal.has(r.pv[0])).map(r=>[r.pv[0],r]));
-  const missing=[...legal].filter(u=>!scores.has(u));
-  if(missing.length){
-    const fallback=await engine.run(position,missing.length,6,1400,missing);
-    for(const row of fallback)if(legal.has(row.pv[0]))scores.set(row.pv[0],row);
-  }
-  if(scores.size!==legal.size)throw Error('Incomplete square analysis');
-  const ordered=[...scores.values()].sort((a,b)=>value(b)-value(a));
-  publish(ordered);
-  const map=inspect(fen,moves.at(-1));
-  await verifyOffers(engine,position,ordered,map);
-  await checkZugzwang(engine,ordered,map);
-  publish(ordered,map,true,await waitingReference(engine,fen,ordered,map));
+  await engine.run(position,n,depth,ms,restrict,read);
+  if(!field)throw Error('No complete legal search');
+  return collect();
 }
-// Analyze the opponent's best plan if the player to move did nothing.
-// Add close forcing alternatives only, without drawing every attacked square.
+function snapshot(rows,map,done,job,other=[]){
+  const ranked=rows.map(r=>classify(r,rows[0],map,done));
+  const full=ranked.concat(other);
+  const book=job.bookMove&&full.find(r=>r.u===job.bookMove);
+  return {ranked,quick:full,book:book||null,rows:candidates(ranked,job.count??5),depth:ranked[0].depth,done};
+}
+function holdingOption(f,r,game){
+  const move=r.line[1];
+  if(!move)return;
+  const next=new Chess(move.fen);
+  if(!next.moves({verbose:true}).some(m=>m.from===f.m.to&&m.to===f.m.from))return;
+  const men=game.board().flat().filter(Boolean);
+  if(f.m.piece==='k'&&men.length<=6&&['a1','a8','h1','h8'].includes(f.m.from)&&
+    men.some(p=>p.type==='p'&&p.color!==f.m.color&&p.square[0]===f.m.from[0]))
+    return 'The king can return to '+f.m.from+' to cover the promotion square.';
+  const breaks=g=>g.moves({verbose:true}).filter(m=>m.piece==='p'&&
+    (m.captured||'cdef'.includes(m.from[0])&&'45'.includes(m.to[1])&&
+      g.isAttacked(m.to,move.color))).map(m=>m.lan);
+  const options=breaks(next),push=breaks(game).find(u=>options.includes(u));
+  if(push&&men.length<=24)return 'The pawn on '+push.slice(0,2)+' can still play to '+push.slice(2,4)+' after '+move.san+'.';
+}
+async function quietChecks(engine,ctx,rows){
+  const {g,map,repeated}=ctx;
+  const pass=passable(g,repeated);
+  const eligible=rows.filter(r=>stableSound(r)&&recommendable(rows[0],r));
+  for(const r of eligible){
+    const f=map.get(r.u);
+    if(!ctx.ending||f.check||repeated)continue;
+    const child=new Chess(f.m.after),skip=passable(child);
+    if(!skip||!child.moves().length)continue;
+    const now=exact(child),later=invert(exact(new Chess(skip)));
+    if(now&&later&&points({result:now})<points({result:later}))r.e.zugProof=true;
+  }
+  if(!pass)return;
+  const waiting=eligible.filter(r=>map.get(r.u).quiet&&agrees(r,(_,b,v)=>['best','excellent'].includes(v))&&!r.e.zugProof);
+  if(!waiting.length)return;
+  const reference=new Chess(pass);
+  const passResult=invert(exact(reference));
+  const candidates=waiting.filter(r=>r.option=holdingOption(map.get(r.u),r,g));
+  if(!candidates.length)return;
+  const [base]=await search(engine,'position fen '+pass,reference,1,rows[0].depth,1900);
+  for(const r of candidates){
+    const same=passResult&&passResult===exact(g)&&points(r)>=35&&points(r)<=65;
+    r.e.hold=!!same||base?.depth===r.depth&&agrees(r,(m,b,v)=>{
+      const ref=base.samples.find(s=>s.move.depth===m.depth)?.move;
+      return Number.isFinite(ref?.cp)&&Number.isFinite(m.cp)&&Math.abs(m.cp+ref.cp)<=20&&Math.abs(S(m.cp)-S(-ref.cp))<=2;
+    });
+  }
+}
+function canSave(f,o,map,rows){
+  return rows.some(r=>{
+    if(r.u===f.m.lan||r.mate<0)return false;
+    const alt=map.get(r.u);
+    const at=alt.m.from===f.m.from&&o.direct||alt.m.from===o.at?alt.m.to:o.direct?f.m.from:o.at;
+    return alt.mate||!alt.offers.some(x=>x.at===at||x.piece===o.piece&&x.loss>=o.loss);
+  });
+}
+function alternate(row,answer,type){
+  if(answer.line.length<2)return;
+  row.accept={type,line:[row.line[0],...answer.line],depth:answer.depth,
+    cp:answer.cp==null?undefined:-answer.cp,mate:answer.mate==null?undefined:-answer.mate};
+}
+async function verifyOffer(engine,ctx,rows,r){
+  const f=ctx.map.get(r.u),m=f.m,first=rows[0];
+  const gift='qr'.includes(m.piece)&&agrees(r,(_,b,g)=>g==='blunder');
+  const paid=stableSound(r)&&recommendable(first,r);
+  if(!gift&&!paid||!f.offers.length||ctx.map.size===1)return;
+  const offers=f.offers.filter(o=>(!gift||o.direct)&&canSave(f,o,ctx.map,rows));
+  if(!offers.length)return;
+  const g=new Chess(m.after),n=g.moves().length;
+  const replies=await search(engine,follow(ctx.position,r.u),g,Math.min(n,6),14,4200);
+  // A refused queen can illustrate a trap without making a Best move
+  // Tricky or granting a sacrifice for an unsound acceptance.
+  const poison=offers.find(o=>!o.direct&&o.piece==='q'&&o.take!==replies[0].u);
+  if(poison&&stableBest(r)&&!r.mate){
+    const after=new Chess(g.fen()),take=after.move(poison.take);
+    if(!after.isGameOver()){
+      const [answer]=await search(engine,follow(follow(ctx.position,r.u),poison.take),after,1,14,1300);
+      if(answer.mate>0&&answer.mate<=3&&answer.line.at(-1)?.san.endsWith('#')&&
+          agrees(answer,x=>x.mate>0&&x.mate<=3)){
+        const pv=variation(g.fen(),[take.lan,...answer.pv]);
+        r.poison='Taking the queen with '+take.san+' loses to '+notation(pv.slice(1))+'.';
+        alternate(r,{line:pv,depth:answer.depth,mate:-answer.mate},'defense');
+      }
+    }
+  }
+  for(const reply of replies){
+    const o=offers.find(x=>x.take===reply.u);
+    if(!o||n!==1&&!stableSound(reply))continue;
+    if(!gift&&n!==1&&!stableBest(reply))continue;
+    const line=[r.line[0],...reply.line];
+    const loss=Math.min(o.loss,settle(line));
+    if(!(loss>=1))continue;
+    if(gift){
+      const decisive=agrees(reply,a=>r.samples.every(s=>{
+        const back={cp:a.cp==null?undefined:-a.cp,mate:a.mate?-a.mate:undefined,result:invert(a.result)};
+        return accuracy(s.best,back)==='blunder';
+      }));
+      if(!decisive)continue;
+      Object.assign(r.e,{direct:true,avoidable:true,netLoss:loss,captureSound:true,captureDecisive:true,captureDepth:reply.depth});
+      r.captureLine=notation(line);
+      return;
+    }
+    const pay=line.slice(2,9).filter(x=>x.color===m.color);
+    const checks=pay.filter(x=>/[+#]$/.test(x.san)).length;
+    const exposed=reply.line[0].piece==='k'&&('3456'.includes(reply.line[0].to[1])||!['g','c'].includes(reply.line[0].to[0]));
+    const mates=r.mate>0&&reply.mate<0&&line.some(x=>x.san.endsWith('#'));
+    const draws=reply.line.some(x=>new Chess(x.fen).isStalemate())||!!r.e.rescue;
+    const active=pay.some(x=>x.captured||x.promotion||'nb'.includes(x.piece)&&'18'.includes(x.from[1]));
+    const initiative=(checks||active||exposed||m.isKingsideCastle()||m.isQueensideCastle())&&points(r)>=35&&points(reply)<=65;
+    if(!(mates||draws||initiative)||reply.mate>0||reply.cp>=300)continue;
+    const difficult=!!(mates||draws||exposed&&checks||checks>=2||f.fork&&checks);
+    const exceptional=difficult&&(loss>=2||mates||draws)&&!f.immediateTake&&(mates||draws||points(r)>=50&&points(reply)<=53);
+    r.offer={...o,loss,forced:n===1,takeGrade:'best',takeDepth:reply.depth};
+    Object.assign(r.e,{voluntary:true,netLoss:loss,topCapture:true,compensation:true});
+    r.captureLine=notation(line);
+    if(exceptional)Object.assign(r.e,{paradox:true,difficult:true,payoff:true,routine:false,basedOnOffer:true});
+    if(r.u&&r.pv[1]!==reply.u)alternate(r,reply,'capture');
+    return;
+  }
+}
+
+// Combine promotions into one defensive choice. Treat uncertainty as safe.
+export function replyBounds(replies){
+  if(!replies.length||replies.length!==replies[0].legalCount||!replies.every(r=>r.completeField))return;
+  const options=new Map();
+  for(const r of replies){
+    const key=r.u.slice(0,4);
+    const status=stableSound(r)?2:agrees(r,(_,b,g)=>!sound(g))?0:1;
+    options.set(key,Math.max(options.get(key)||0,status));
+  }
+  const safe=[...options.values()];
+  return {legal:options.size,safe:safe.filter(Boolean).length,confirmed:safe.filter(v=>v===2).length};
+}
+function refutation(r){
+  const first=r.line[0],reply=r.line[1];
+  if(!reply)return;
+  const attacked=new Chess(reply.fen).attackers(first.to,reply.color).includes(reply.to);
+  const failed=reply.captured||reply.promotion||/[+#]$/.test(reply.san)||attacked||
+    r.line.slice(2,6).some(m=>m.color===reply.color&&(m.captured||m.promotion||/[+#]$/.test(m.san)));
+  if(!failed)return;
+  if(first.san.endsWith('+')&&attacked&&!reply.captured)return reply.san+' answers the check and attacks the '+names[first.piece]+'.';
+  if(attacked)return reply.san+' gains time against the '+names[first.piece]+' on '+first.to+'.';
+  if(reply.san.endsWith('#'))return reply.san+' is checkmate.';
+  if(reply.captured)return reply.san+' takes the '+names[reply.captured]+' on '+reply.to+'.';
+  return 'The tactical reply is '+notation(r.line.slice(1))+'.';
+}
+async function brilliantReply(engine,ctx,setup,bait){
+  const t=bait.line[1];
+  if(!t||!(t.promotion||t.san.endsWith('+')||bait.mate<0))return false;
+  const job={...ctx.job,moves:ctx.job.moves.concat(setup.u,bait.u),fen:bait.line[0].fen};
+  const c=context(job);
+  if(c.map.size<2)return false;
+  const rows=await search(engine,c.position,c.g,Math.min(c.map.size,8),14,3200,null,c.seen);
+  const best=rows[0];
+  if(best.u!==t.uci||!stableBest(best))return false;
+  baseEvidence(rows,c);
+  await verifyOffer(engine,c,rows,best);
+  return classify(best,best,c.map,true).title==='brilliant';
+}
+async function trickyCheck(engine,ctx,r){
+  const f=ctx.map.get(r.u),m=f.m;
+  if(!belowBest(r)||r.mate||r.claim||!ctx.job.creative)return;
+  const g=new Chess(m.after),count=g.moves().length;
+  if(count<2||g.isDraw())return;
+  const p=follow(ctx.position,r.u);
+  if(count>=12&&!f.tactical&&!r.offer){
+    const screen=await search(engine,p,g,4,13,1900);
+    if(new Set(screen.filter(stableSound).map(x=>x.u.slice(0,4))).size>=4)return;
+  }
+  const answers=await search(engine,p,g,count,14,9400);
+  const bound=replyBounds(answers);
+  if(!bound?.confirmed||bound.safe>3||bound.legal<2||(bound.legal>=4&&4*bound.safe>bound.legal))return;
+  const safe=answers.filter(stableSound);
+  if(!safe.length||answers[0].mate>0||Math.abs(answers[0].score+r.score)>85)return;
+  if(safe.some(a=>{
+    const d=a.line[0];
+    return d.san.endsWith('#')||d.captured&&d.to===m.to&&m.captured&&values[d.captured]>=values[d.piece]||
+      d.captured&&values[d.captured]>values[d.piece]&&!new Chess(d.fen).isAttacked(d.to,m.color);
+  }))return;
+  const wrong=answers.filter(a=>tempting(a.line[0],m)&&refutation(a)&&agrees(a,(x,b,gr)=>!sound(gr)));
+  const appeal=a=>Number(a.line[0].san.endsWith('+'))*4+Number(!!a.line[0].captured)*2+Number('nb'.includes(a.line[0].piece));
+  wrong.sort((a,b)=>appeal(b)-appeal(a)||b.score-a.score);
+  let retried=false;
+  for(let bait of wrong){
+    const d=bait.line[0],answer=bait.line[1],benefit=tempting(d,m);
+    const newIdea=d.to===m.to||answer.from===m.to||answer.to===m.from||
+      new Chess(answer.fen).attackers(answer.to,m.color).includes(m.to)||
+      f.tactical||r.offer||m.piece==='p'&&'cdef'.includes(m.to[0])&&'45'.includes(m.to[1])&&d.san.endsWith('+');
+    if(!newIdea)continue;
+    // A full field was already searched. Recheck a borderline punishment
+    // against that leader. This paired result can never certify narrowness.
+    const strong=s=>lossOf(s.best,s.move)>=10&&100-points(s.move)>=60;
+    const hits=bait.samples.filter(strong).length;
+    if(hits===2&&!retried&&answers[0].depth>=13&&bait.samples.every(s=>lossOf(s.best,s.move)>5)){
+      retried=true;
+      for(const extra of [2,4]){
+        const pair=await search(engine,p,g,2,answers[0].depth+extra,3800,null,new Map(),[answers[0].u,bait.u]);
+        if(pair[0].u!==answers[0].u||pair[1]?.u!==bait.u||pair[1].depth<=bait.depth)break;
+        if(agrees(pair[1],(m,b)=>m.pv[1]===answer.uci&&strong({best:b,move:m}))&&refutation(pair[1])){
+          bait=pair[1];break;
+        }
+        if(pair[1].samples.filter(strong).length<2)break;
+      }
+    }
+    const drop=Math.min(...bait.samples.map(s=>lossOf(s.best,s.move)));
+    const attackerScore=Math.min(...bait.samples.map(s=>100-points(s.move)));
+    const hiddenDefense=safe.every(a=>!a.line[0].captured&&!a.line[0].san.endsWith('+')&&a.line[0].piece!=='k');
+    const trap={...bound,complete:true,tempting:true,caused:true,difficult:true,drop,attackerScore,hiddenDefense};
+    if(!narrow(trap)&&drop>5)trap.nextBrilliant=await brilliantReply(engine,ctx,r,bait);
+    if(!narrow(trap))continue;
+    r.e.trap=trap;
+    r.trapText='Defend with '+safe.map(s=>s.line[0].san).join(' or ')+'. '+d.san+' looks tempting because it '+benefit+', but '+refutation(bait);
+    r.comparison=notation(bait.line);
+    alternate(r,bait,'defense');
+    return;
+  }
+}
+async function prevent(engine,ctx,rows,r){
+  const f=ctx.map.get(r.u),m=f.m;
+  if(f.mate||f.check||m.captured||ctx.inCheck||r.e.rescue||r.mate||f.immediateTake)return;
+  const child=new Chess(m.after),replies=legal(child);
+  let test;
+  for(const a of rows){
+    if(a===r||a.line.length<2||a.line[0].captured||a.line[0].san.endsWith('+'))continue;
+    const plan=a.line[1],target=plan.to;
+    const protectedNow=child.attackers(target,m.color).includes(m.to)&&!ctx.g.attackers(target,m.color).includes(m.from);
+    const severe=a.mate<0||plan.san.endsWith('#')||plan.promotion||
+      plan.captured&&values[plan.captured]>=3&&material(a.line.slice(0,5))<=-2;
+    const after=new Chess(plan.fen);
+    const pawnPlan=plan.piece==='p'&&!plan.captured&&
+      after.board().flat().some(x=>x?.type==='p'&&x.color===plan.color&&
+        after.attackers(x.square,plan.color).includes(target)&&'3456'.includes(x.square[1]));
+    if(!severe&&!pawnPlan||!protectedNow&&replies.has(plan.uci))continue;
+    if(!tempting(a.line[0])&&!ctx.map.get(a.u).develops&&a.rank>3)continue;
+    if(!agrees(a,(x,b)=>x.pv[1]===plan.uci||severe&&x.mate<0))continue;
+    if(!replies.has(plan.uci)){
+      if(!severe||!protectedNow||!(a.mate<0)||r.line[1]?.san.endsWith('+'))continue;
+      r.defense=m.san+' stops the mating threat on '+target+'. Compare '+notation(a.line)+'.';
+    }else{
+      test??=await search(engine,follow(ctx.position,r.u),child,replies.size,13,7200);
+      const bad=test.find(t=>t.u===plan.uci);
+      if(!bad||!agrees(bad,(x,b)=>lossOf(b,x)>=5)||!bad.line[1]?.captured||
+        bad.line[1].to!==target||bad.line[1].from!==m.to)continue;
+      r.defense='After '+a.line[0].san+', '+plan.san+(pawnPlan?' supports an advanced pawn.':' creates a concrete threat.')+
+        ' Here '+notation(bad.line)+' turns that plan against the opponent.';
+      alternate(r,bad,'defense');
+    }
+    r.e.stopsPlan=true;r.comparison=notation(a.line);return;
+  }
+}
+async function investigate(engine,ctx,rows,update){
+  if(rows.length<2||rows[0].depth<13)return;
+  const focus=ctx.job.focus;
+  const queue=rows.filter(r=>!focus||r.u===focus||r===rows[0]);
+  const interested=r=>stableSound(r)&&recommendable(rows[0],r)&&!r.claim;
+  const run=async(fn,subset)=>{
+    const todo=queue.filter(subset);
+    while(todo.length){
+      const i=todo.findIndex(r=>r.u.startsWith(ctx.job.selected||''));
+      const [r]=todo.splice(Math.max(0,i),1);
+      await fn(r);
+      if(r.e.topCapture||r.e.captureDecisive||r.e.trap||r.e.stopsPlan)update();
+    }
+  };
+  await run(r=>verifyOffer(engine,ctx,rows,r),r=>ctx.map.get(r.u).offers.length>0);
+  await quietChecks(engine,ctx,rows);
+  update();
+  await run(r=>prevent(engine,ctx,rows,r),r=>interested(r)&&!r.e.zugProof);
+  if(ctx.job.creative)await run(r=>trickyCheck(engine,ctx,r),r=>{
+    const f=ctx.map.get(r.u);
+    return interested(r)&&belowBest(r)&&(f.tactical||f.check||f.offers.length||f.newTargets.length||
+      r.line.slice(1,5).some(m=>m.captured||m.san.endsWith('+'))||focus===r.u);
+  });
+}
+export async function analyze(worker,job,emit){
+  const ctx=context(job),{g,map,seen,position}=ctx;
+  if(!map.size||g.isInsufficientMaterial()||seen.get(id(g.fen()))>=5||+g.fen().split(' ')[4]>=150){
+    emit({quick:[],ranked:[],rows:[],done:true});return;
+  }
+  const engine=new Search(worker,job.full?45000:22000);
+  const target=job.depth||14,normal=Math.max(13,Math.min(target,14));
+  const stream=rows=>emit(snapshot(rows,map,false,job));
+  const all=await search(engine,position,g,map.size,normal,target<=13?9000:14000,stream,seen);
+  let rows=all,other=[];
+  if(target>14&&all[0].depth>=12){
+    const wide=snapshot(all,map,false,job);
+    emit(wide);
+    const top=await search(engine,position,g,Math.min(map.size,8),target,target<=18?35000:90000,short=>{
+      if(short[0].depth>all[0].depth)emit({...snapshot(short,map,false,job),quick:wide.quick});
+    },seen);
+    if(top[0].depth>all[0].depth){
+      rows=top;
+      const rest=all.filter(r=>!top.some(x=>x.u===r.u));
+      if(rest.length){baseEvidence(all,ctx);other=rest.map(r=>classify(r,all[0],map,false))}
+    }
+  }
+  const update=()=>emit(snapshot(rows,map,false,job,other));
+  baseEvidence(rows,ctx);
+  update();
+  await investigate(engine,ctx,rows,update);
+  if(other.length){
+    const unranked=all.filter(r=>other.some(x=>x.u===r.u));
+    for(const r of unranked)if(map.get(r.u).offers.length&&(!job.focus||job.focus===r.u))await verifyOffer(engine,ctx,all,r);
+    other=unranked.map(r=>classify(r,all[0],map,true));
+  }
+  emit(snapshot(rows,map,true,job,other));
+}
+export async function scan(worker,job,emit){
+  return analyze(worker,job,r=>emit({quick:r.quick,done:r.done}));
+}
 export async function threats(worker,{fen},emit){
-  const moves=new Map(new Chess(fen).moves({verbose:true}).map(m=>[m.lan,m]));
+  const g=new Chess(fen),moves=legal(g);
   if(!moves.size){emit({threats:[],done:true});return}
   const engine=new Search(worker);
-  const rows=await engine.run('position fen '+fen,Math.min(5,moves.size),12,1800);
+  const rows=await engine.run('position fen '+fen,Math.min(5,moves.size),12,2000);
   const best=rows[0],out=[],seen=new Set();
   for(const row of rows){
     const u=row.pv[0],m=moves.get(u),path=u.slice(0,4);
-    if(!m||seen.has(path))continue;
-    if(row!==best){
-      if(best.mate>0?row.mate!==best.mate:
-        value(best)-value(row)>35||!(m.captured||m.promotion||/[+#]$/.test(m.san)))continue;
-    }
+    if(!m||seen.has(path)||!sound(accuracy(best,row)))continue;
+    const line=variation(fen,row.pv.slice(0,6));
+    if(!m.san.endsWith('#')&&!m.promotion&&!(row.mate>0)&&
+       !(m.san.endsWith('+')&&points(row)>=55)&&
+       !(line.length>=2&&material(line.slice(0,4))>=1&&(m.captured||line[2]?.captured)))continue;
     out.push({u,kind:'threat',san:m.san,mate:row.mate,depth:row.depth});
     seen.add(path);
     if(out.length===3)break;
   }
   emit({threats:out,done:true});
-}
-export async function analyze(worker,job,emit){
-  const {fen,root,moves,count,depth,creative}=job;
-  const engine=new Search(worker,job.full?45000:22000);
-  const map=inspect(fen,moves.at(-1));
-  const position='position fen '+root+(moves.length?' moves '+moves.join(' '):'');
-  for(const u of job.bookMoves||[])if(map.has(u))map.get(u).quiet=false;
-  if(!map.size){emit({ranked:[],rows:[],done:true});return}
-  const multi=Math.min(map.size,creative?8:Math.max(Math.min(count??5,5),job.arrowPool?5:1));
-  const limit=depth<=10?2300:depth<=14?10500:depth<=18?35000:90000;
-  let last=0,bookEval=null;
-  // A repertoire choice can rank below every MultiPV line. Search it independently
-  // without changing the unrestricted ordering or the evaluation bar.
-  const bookLine=rows=>{
-    if(!job.bookMove)return null;
-    const found=rows.find(r=>r.pv[0]===job.bookMove)||bookEval;
-    if(!found)return null;
-    return {u:job.bookMove,depth:found.depth,cp:found.cp,mate:found.mate,score:value(found),
-      line:variation(fen,found.pv.slice(0,20)),limited:found===bookEval};
-  };
-  const sort=data=>data.slice().sort((a,b)=>value(b)-value(a)||a.index-b.index);
-  const snapshot=(data,passScore,final=false)=>({
-    ranked:ranking(data,map,passScore,final),rows:candidates(fen,map,data,count,passScore),
-    depth:data[0].depth,book:bookLine(data)
-  });
-  const write=data=>{
-    const partial=snapshot(data);
-    for(const r of [...partial.ranked,...partial.rows])r.analyzed=false;
-    emit({...partial,done:false});
-  };
-  const main=sort(await engine.run(position,multi,depth,limit,[],data=>{
-    const d=data[0].depth;
-    if(d<6||d===depth)return;
-    if(!last||performance.now()-last>380){last=performance.now();write(sort(data))}
-  }));
-  if(job.bookMove&&map.has(job.bookMove)&&!main.some(r=>r.pv[0]===job.bookMove)){
-    write(main);
-    const [row]=await engine.run(position,1,depth,Math.min(6500,limit),[job.bookMove]);
-    if(row?.pv[0]===job.bookMove)bookEval=row;
-  }
-  write(main);
-  await verifyOffers(engine,position,main,map);
-  await checkZugzwang(engine,main,map);
-  const final=snapshot(main,await waitingReference(engine,fen,main,map),true);
-  if(!creative){emit({...final,done:true});return}
-  const {rows}=final;
-  emit({...final,done:false});
-  const after=uci=>position+(moves.length?' ':' moves ')+uci;
-  const alternate=(row,answer)=>{
-    const line=variation(fen,[row.u,...answer.pv].slice(0,16));
-    if(line.length<3)return;
-    row.accept={line,cp:answer.cp==null?undefined:-answer.cp,mate:answer.mate==null?undefined:-answer.mate,
-      depth:answer.depth,delta:-value(answer)-row.score,type:'defense'};
-  };
-  // Compare the top two defenses to identify lines where a plausible alternative
-  // would be costly. Only show the comparison when the main reply is confirmed.
-  const probes=rows.filter(r=>!r.offer&&!r.zugzwang&&!r.forced&&!r.mate&&r.score>-120&&r.score<240&&r.line.length>=3)
-    .sort((a,b)=>Number(b.kind==='tricky')-Number(a.kind==='tricky')).slice(0,2);
-  for(const row of probes){
-    const g=new Chess(row.line[0].fen);
-    if(g.moves().length<2)continue;
-    const [a,b]=await engine.run(after(row.u),2,Math.min(depth,12),depth<=10?300:650);
-    if(!b||b.depth!==a.depth||a.depth<9||a.pv[0]!==row.line[1].uci||a.mate!=null||Math.abs(-value(a)-row.score)>70)continue;
-    if(value(a)-value(b)<110||-value(b)-row.score<100)continue;
-    alternate(row,b);
-    if(row.accept&&row.kind==='best'&&!row.line[0].captured&&!row.line[0].san.includes('+')){
-      const change={kind:'tricky',tricky:true,waiting:false};
-      if(row.waiting)row.explanation=candidates(fen,map,main,count).find(r=>r.u===row.u).explanation;
-      Object.assign(row,change);
-      Object.assign(final.ranked.find(r=>r.u===row.u),change);
-      row.explanation+=' The next defense, '+row.accept.line[1].san+', scores much worse at depth '+b.depth+'.';
-    }
-  }
-  emit({...final,done:true});
 }

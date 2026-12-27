@@ -1,6 +1,6 @@
-import {catalog,moveIndex,matchCatalog,lookup,createStudy,getRoute,routeKey,searchOpenings} from './catalog.mjs';
+import {catalog,moveIndex,matchCatalog,lookup,createStudy,getRoute,routeKey,searchOpenings} from './catalog.mjs?v=d96ed71f49d7';
 import {Chess,DEFAULT_POSITION} from './lib/chess.mjs';
-import {Study} from './study.mjs';
+import {Study} from './study.mjs?v=e48ded05d0f9';
 
 export const positionKey=fen=>fen.split(' ').slice(0,4).join(' ');
 export const routeInfo=getRoute;
@@ -48,7 +48,7 @@ export function personalBook(items,color,practice=''){
     const moves=moveIndex(saved);
     return node=>moves(node.fen);
   }
-  const steps=new Map(getRoute(practice).steps.map(s=>[positionKey(s.fen),new Set([s.uci])]));
+  const steps=getRoute(practice).steps;
   const end=active.path.at(-1),branches=new Map(),empty=new Set();
   let longest=0;
   for(const entry of catalog){
@@ -64,17 +64,23 @@ export function personalBook(items,color,practice=''){
   }
   const cache=new WeakMap();
   return node=>{
-    const direct=steps.get(positionKey(node.fen));
-    if(direct)return direct;
-    const suffix=[];
+    const path=[];
     let n=node;
-    while(n&&positionKey(n.fen)!==active.epd){
-      if(suffix.length>=longest)return empty;
-      suffix.push(n.san);n=n.parent;
+    while(n.parent){
+      if(path.length>=longest+steps.length)return empty;
+      path.push(n);n=n.parent;
     }
-    if(!n)return empty;
+    path.reverse();
+    const start=steps.findIndex(s=>positionKey(s.fen)===positionKey(n.fen));
+    if(start<0&&positionKey(n.fen)!==active.epd)return empty;
+    let i=start<0?steps.length:start;
     let branch=branches;
-    while(suffix.length&&branch)branch=branch.get(suffix.pop());
+    for(const move of path){
+      if(i<steps.length){
+        if(steps[i++].uci!==move.uci)return empty;
+      }else if(!(branch=branch.get(move.san)))return empty;
+    }
+    if(i<steps.length)return new Set([steps[i].uci]);
     if(!branch?.size)return empty;
     if(!cache.has(branch)){
       const moves=new Chess(node.fen).moves({verbose:true});
@@ -89,7 +95,10 @@ export function visibleTags(node,moves){
   const tags=node.tags||[];
   const inBook=node.parent&&moves(node.parent).has(node.uci);
   if(!inBook)return tags.includes('book')?tags.filter(t=>t!=='book'):tags;
-  return [...tags.filter(t=>!['book','waiting'].includes(t)),'book'];
+  const visible=tags.filter(t=>t!=='book');
+  const at=visible.findIndex(t=>t==='waiting'||t.startsWith('missed'));
+  visible.splice(at<0?visible.length:at,0,'book');
+  return visible;
 }
 export function guideFor(t,items,color){
   const fen=t.current.fen;
