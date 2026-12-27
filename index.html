@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rookery · Chess analysis</title>
+<meta name="application-name" content="Rookery">
+<meta name="apple-mobile-web-app-title" content="Rookery">
+<meta name="theme-color" content="#060608">
+<meta name="description" content="Play through chess variations, try sacrifices and discover tactical ideas with Stockfish 19.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="app-icons/rookery-192.png">
+<link rel="icon" href="app-icons/rookery.svg" type="image/svg+xml">
+<link rel="preload" as="image" href="app-icons/wordmark.svg">
+<link rel="preload" as="font" type="font/woff" href="fonts/MartelSans-Regular.woff" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="head"><div class="head-inner">
+  <div class="brand"><img src="app-icons/rookery.svg" width="48" height="48" alt="" title="shāh"><strong>Rookery</strong></div>
+  <div class="divider navdiv"></div>
+  <button class="text openings" data-action="openings" title="Openings and favorites (O)" aria-label="Openings"><i data-icon="book-open"></i><span>Openings</span></button>
+  <div class="spacer"></div>
+  <button class="outline import" data-action="import" title="Import PGN or FEN" aria-label="Import a game or position"><i data-icon="upload"></i><span>Import</span></button>
+  <button class="primary new" title="New board" data-action="new"><i data-icon="plus"></i><span>New board</span></button>
+  <div class="divider enddiv"></div>
+  <button class="icon settings" data-action="settings" aria-label="Settings" title="Settings"><i data-icon="settings"></i></button>
+</div></header>
+<main class="workspace">
+  <section class="board-area" aria-label="Analysis board">
+    <div class="play-area">
+      <div class="meter" id="meter" role="img" aria-label="Position evaluation from White’s perspective"><div id="whiteMeter"></div><div class="meter-ticks"></div><span id="barScore"></span></div>
+      <div id="board" class="board" aria-label="Chessboard" role="group">
+        <div id="tiles"></div>
+        <svg id="arrows" viewBox="0 0 800 800" aria-hidden="true"></svg>
+        <div id="pieces"></div>
+        <div id="indicators" aria-hidden="true"></div>
+        <div id="promotion" hidden></div>
+      </div>
+    </div>
+    <div class="deck">
+    <div class="toolbar" id="toolbar">
+      <div class="turn" id="turn" aria-live="polite"></div>
+      <div class="steps">
+        <button class="icon" id="start" data-action="start" aria-label="First position" title="First position (Home)"><i data-icon="chevron-first"></i></button>
+        <button class="icon" id="back" data-action="back" aria-label="Previous move" title="Previous move (Left)"><i data-icon="chevron-left"></i></button>
+        <button class="icon" id="autoplay" data-action="autoplay" aria-label="Play or pause" title="Play or pause (Space)"><i data-icon="play"></i></button>
+        <button class="icon" id="next" data-action="next" aria-label="Next move" title="Next move (Right)"><i data-icon="chevron-right"></i></button>
+        <button class="icon" id="end" data-action="end" aria-label="Last position" title="Last position (End)"><i data-icon="chevron-last"></i></button>
+      </div>
+      <div class="tools">
+        <button class="icon" id="toggleArrows" data-action="arrows" aria-label="Show or hide arrows" title="Toggle arrows (A)"><i data-icon="eye"></i></button>
+        <button id="classificationKey" data-action="key" aria-label="Classification key" title="Classification key and arrow filters" aria-haspopup="dialog" aria-controls="dialog"><i data-icon="layout-grid"></i>Key</button>
+        <button class="icon" data-action="flip" aria-label="Flip board" title="Flip board (F)"><i data-icon="repeat-2"></i></button>
+        <button class="icon" data-action="focus" id="focus" aria-label="Focus mode" title="Focus mode (Z)"><i data-icon="expand"></i></button>
+      </div>
+    </div>
+    <div id="aids" role="group" aria-label="Board hints">
+      <button class="aid" id="moveColors" data-action="stamps" aria-pressed="true" title="Show move stamps (C)"><span class="rail"></span>Stamps</button>
+      <button class="aid" id="arrowSwitch" data-action="arrows" aria-pressed="true" title="Show or hide arrows (A)"><span class="rail"></span>Arrows</button>
+      <button class="aid" id="threatSwitch" data-action="threats" aria-pressed="false" title="Show the opponent’s threats (T)"><span class="rail"></span>Threats</button>
+      <div class="aid-divider"></div>
+      <div class="countControl" title="Maximum green arrows for moves graded Good or better, strongest first">
+        <label for="arrowLimit">Best<span class="countWord"> arrows</span></label>
+        <input type="range" id="arrowLimit" min="0" max="5" step="1" value="3" aria-label="Best arrows" aria-describedby="arrowDescription">
+        <output for="arrowLimit" id="arrowNumber">3</output>
+      </div>
+    </div>
+    <span id="arrowDescription" hidden>Zero to five green arrows, strongest first. Other colors have separate filters.</span>
+    <div class="srOnly" id="gradeStatus" role="status"></div>
+    <div id="previewBar" hidden></div>
+    </div>
+  </section>
+  <aside class="analysis" aria-label="Analysis and move history">
+    <section id="repertoire" class="panel repertoire" aria-label="Opening guide" hidden></section>
+    <section class="panel engine">
+      <div class="panel-head">
+        <h1><svg class="ic engineMark" viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="4"/><path d="M9 1.5V4m6-2.5V4M9 20v2.5m6-2.5v2.5M1.5 9H4m-2.5 6H4M20 9h2.5M20 15h2.5"/><rect x="9.1" y="9.1" width="5.8" height="5.8" rx="1.5" fill="currentColor" stroke="none"/></svg><span>Stockfish 19<span id="edition"></span></span></h1>
+        <span id="depth"></span>
+        <div class="spacer"></div>
+        <button class="icon tune" data-action="settings" aria-label="Engine settings" title="Engine settings"><i data-icon="sliders-horizontal"></i></button>
+        <button id="engineSwitch" class="switch" role="switch" aria-label="Engine analysis" aria-checked="true" title="Engine on or off (E)" data-action="engine"></button>
+      </div>
+      <div id="threatNote" role="status" hidden></div>
+      <div id="results" aria-label="Suggested moves"></div>
+    </section>
+    <section class="panel moves">
+      <div class="panel-head">
+        <h2><i data-icon="history"></i>Move history</h2><div class="spacer"></div>
+        <button class="icon" data-action="export" title="Copy or export PGN and FEN" aria-label="Export game"><i data-icon="copy"></i></button>
+        <button class="icon" data-action="history" title="Manage variations" aria-label="Manage move history"><i data-icon="ellipsis"></i></button>
+      </div>
+      <button id="openingName" data-action="identified" hidden></button>
+      <div id="history"></div>
+      <svg class="firstMove" aria-hidden="true" viewBox="0 0 145 111" fill="none">
+        <g transform="translate(171 0) scale(-1 1) rotate(-10 86 57)" stroke="#131219" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+          <path fill="#75629f" d="M102 19c20 8 24 38 21 63H89l1-48z"/>
+          <path fill="#a18bce" d="M58 78c2-17 21-19 20-36l-14 9-10 6-11-12 18-26 2-12 12 8 13-9 1 10c18 1 25 27 23 62Z"/>
+          <path d="m70 29-3 4m-14 12-1 1m25-3 6-6" stroke-width="5"/>
+          <path fill="#9b86c8" d="M53 76h65q3 0 4 4l3 9H48l2-9q0-4 3-4Z"/>
+          <path fill="#76609e" d="M49 87h75q3 0 4 4l2 7H43l2-7q1-4 4-4Z"/>
+          <path d="M96 29q8 8 8 27" stroke="#c7b7e7"/>
+        </g>
+        <g stroke="#9590aa" stroke-width="4" stroke-linecap="round"><path d="m5 62 30 7M20 77l11 3M30 55l9 2"/></g>
+        <path d="M36 13q1 11 11 12-10 1-11 12-1-11-11-12 10-1 11-12M130 13q0 8 9 9-9 1-9 10-1-9-9-10 9-1 9-9" fill="#ffd260"/>
+      </svg>
+    </section>
+  </aside>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<noscript>Enable JavaScript to use the analysis board and Stockfish.</noscript>
+<script type="module" src="app.mjs"></script>
+</body></html>
