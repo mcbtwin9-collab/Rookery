@@ -398,12 +398,13 @@ function startSearch(){
   if(result?.done||autotimer)return;
   analysisTimer=setTimeout(async()=>{
     if(version!==generation)return;
-    const fail=()=>{
+    const fail=reason=>{
       if(version!==generation)return;
       analyst?.terminate();analyst=null;
       if(job.full){
         options.full=false;releaseFull();persist();
-        toast('Full network unavailable. Running Stockfish 19 Lite.');
+        const problem=!job.wasmURL?'Download failed':reason==='Engine load timed out'?'Startup timed out':'Engine stopped';
+        toast('Stockfish Full · '+problem+'. Running Lite.');
         const control=modal.querySelector('[data-key="full"]');
         if(control)control.setAttribute('aria-checked','false');
         startSearch();return;
@@ -422,7 +423,7 @@ function startSearch(){
       analyst.onmessage=e=>{
         if(version!==generation)return;
         const r=e.data;
-        if(r.error){fail();return}
+        if(r.error){fail(r.error);return}
         if(!r.rows?.length)return;
         result=r;
         if(r.done){cache.set(key,r);if(cache.size>100)cache.delete(cache.keys().next().value);analyst?.terminate();analyst=null}

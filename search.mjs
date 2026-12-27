@@ -9,10 +9,10 @@ export function parseInfo(text) {
   return {depth:+m[1],index:+m[2],[m[3]]:+m[4],pv:m[6].split(' ')};
 }
 export class Search {
-  constructor(worker){
+  constructor(worker,startupMs=22000){
     this.worker=worker;
     this.ready=new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(new Error('Engine load timed out')),22000);
+      const timer=setTimeout(()=>reject(new Error('Engine load timed out')),startupMs);
       worker.onerror=e=>{clearTimeout(timer);reject(Error(e.message||'Engine error'));this.fail?.(Error('The engine stopped.'))};
       worker.onmessage=({data})=>{
         if(typeof data!=='string')return;
@@ -185,7 +185,7 @@ export async function threats(worker,{fen},emit){
 }
 export async function analyze(worker,job,emit){
   const {fen,root,moves,count,depth,creative}=job;
-  const engine=new Search(worker);
+  const engine=new Search(worker,job.full?45000:22000);
   const map=inspect(fen,moves.at(-1));
   const position='position fen '+root+(moves.length?' moves '+moves.join(' '):'');
   for(const u of job.bookMoves||[])if(map.has(u))map.get(u).quiet=false;
