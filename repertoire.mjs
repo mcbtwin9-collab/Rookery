@@ -1,6 +1,6 @@
-import {catalog,moveIndex,matchCatalog,lookup,createStudy,getRoute,routeKey,searchOpenings} from './catalog.mjs?v=d96ed71f49d7';
+import {catalog,moveIndex,matchCatalog,lookup,createStudy,getRoute,routeKey,searchOpenings} from './catalog.mjs?v=6a8fae3d3167';
 import {Chess,DEFAULT_POSITION} from './lib/chess.mjs';
-import {Study} from './study.mjs?v=e48ded05d0f9';
+import {Study} from './study.mjs?v=cc345f4ed1ce';
 
 export const positionKey=fen=>fen.split(' ').slice(0,4).join(' ');
 export const routeInfo=getRoute;

@@ -906,3 +906,13 @@ dialog:has(.classification) .footer{border-top:1px solid var(--line);padding-top
  #reviewBtn{padding:6px 7px}
  .gradeTotals div{gap:4px;font-size:.85rem}
 }
+
+#reviewBtn.working::before{display:inline-block;content:"";width:6px;height:6px;border-radius:50%;background:var(--violet);margin-right:6px;vertical-align:middle}
+.gradeTotals [data-kind=brilliant],.gradeTotals [data-kind=great]{color:var(--ink);font-weight:700;border-bottom:1px solid var(--line2)}
+.reviewHighlights{display:flex;flex-wrap:wrap;gap:7px;margin:8px 0 12px}
+.highlightMove{display:inline-flex;align-items:center;gap:5px;color:var(--ink);background:var(--inset);border:1px solid var(--line2);border-radius:6px;font-size:.9rem;padding:7px 10px}
+.highlightMove .tagGlyph{width:16px;height:16px}
+.highlightMove[aria-pressed=true],.highlightMove:hover{border-color:var(--ink)}
+#history .historyTags :is([data-kind=great],[data-kind=brilliant]){height:19px;width:19px}
+#reviewBtn.working{position:relative;overflow:hidden}
+#reviewBtn.working::after{content:"";position:absolute;bottom:0;left:0;height:2px;width:var(--checked);background:var(--violet)}

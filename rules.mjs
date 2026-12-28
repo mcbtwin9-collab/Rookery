@@ -1,4 +1,4 @@
-// Rookery 0.3 decision rules. Evidence is measured in search and tactics.
+// Rookery 0.4 decision rules. Evidence is measured in search and tactics.
 const tiers = ['best','excellent','good','inaccuracy','mistake','blunder'];
 const S = cp => 100 / (1 + Math.exp(-0.00368208 * cp));
 
@@ -86,7 +86,7 @@ function decide({legal, terminal = false, samples = [], proof = false, e = {}, b
   const brilliant = eligible && best && e.paradox && e.payoff && e.difficult &&
     e.routine === false && (e.basedOnOffer === false || (e.basedOnOffer && investment));
   const great = eligible && best && !brilliant && e.unique && e.difficult &&
-    e.routine === false && (e.gap >= 10 || e.resultGap);
+    e.routine === false && (e.gap >= 10 || e.resultGap || (e.gap > 5 && e.critical === true));
   const tricky = eligible && stable(x => x === 'excellent' || x === 'good') && narrow(e.trap);
   const prevention = eligible && (e.stopsPlan || e.rescue);
   const zug = eligible && e.zugProof;

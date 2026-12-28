@@ -1,6 +1,6 @@
 import {Chess} from './lib/chess.mjs';
-import {names,side,evaluation} from './tactics.mjs?v=344f613ab807';
-import {grades,bestDestination,stampKey,giftColor} from './hints.mjs?v=56f514b1c2d0';
+import {names,side,evaluation} from './tactics.mjs?v=ff80b8fff1da';
+import {grades,bestDestination,stampKey,giftColor} from './hints.mjs?v=d0bea2583046';
 
 export const kinds={
   best:{label:'Best',icon:'star',color:'#26c884'},

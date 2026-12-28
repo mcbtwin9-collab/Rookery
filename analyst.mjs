@@ -1,4 +1,4 @@
-import {analyze,scan,threats} from './search.mjs?v=871512f38854';
+import {analyze,scan,threats} from './search.mjs?v=1e43f29cca34';
 let active;
 self.onmessage=async({data:job})=>{
   if(job.priority){if(active)active.selected=job.priority;return}

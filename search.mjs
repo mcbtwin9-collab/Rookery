@@ -1,9 +1,9 @@
 import {Chess} from './lib/chess.mjs';
-import {passPosition} from './study.mjs?v=e48ded05d0f9';
+import {passPosition} from './study.mjs?v=cc345f4ed1ce';
 import {exact,invert} from './endings.mjs?v=625cd2197527';
-import {S,narrow} from './rules.mjs?v=77b006428516';
-import {accuracy,sound,points,lossOf,recommendable} from './hints.mjs?v=56f514b1c2d0';
-import {inspect, baseEvidence, classify, candidates, value, variation, agrees, stableSound, settle, tempting, names, values, material} from './tactics.mjs?v=344f613ab807';
+import {S,narrow} from './rules.mjs?v=6949cc7ca381';
+import {accuracy,sound,points,lossOf,recommendable} from './hints.mjs?v=d0bea2583046';
+import {inspect, baseEvidence, classify, candidates, value, variation, agrees, stableSound, settle, tempting, names, values, material} from './tactics.mjs?v=ff80b8fff1da';
 
 export function parseInfo(text) {
   const m=text.match(/^info depth (\d+).*? multipv (\d+) score (cp|mate) (-?\d+)(.*?) pv ([a-h][1-8][a-h][1-8][qrbn]?(?: [a-h][1-8][a-h][1-8][qrbn]?)*)/);
@@ -68,15 +68,17 @@ function passable(g,repeated=false){
   return !repeated&&f[3]==='-'&&+f[4]<80&&passPosition(g);
 }
 function context(job){
-  const g=new Chess(job.fen),map=inspect(job.fen,job.moves.at(-1));
+  const g=new Chess(job.fen);
+  let previous;
   const position='position fen '+job.root+(job.moves.length?' moves '+job.moves.join(' '):'');
   const game=new Chess(job.root),seen=new Map([[id(game.fen()),1]]);
   for(const u of job.moves){
-    const m=game.move(u);
+    const m=game.move(u);previous=m;
     if(m.piece==='p'||m.captured)seen.clear();
     const key=id(m.after);
     seen.set(key,1+(seen.get(key)||0));
   }
+  const map=inspect(job.fen,previous);
   return {g,map,position,seen,repeated:[...seen.values()].some(n=>n>1),inCheck:g.isCheck(),ending:size(g)<=7,job};
 }
 // Keep complete, comparable depth checkpoints. Reject missing or illegal PVs.
@@ -177,9 +179,9 @@ async function quietChecks(engine,ctx,rows){
     });
   }
 }
-function canSave(f,o,map,rows){
+function canSave(f,o,map,rows,mating=false){
   return rows.some(r=>{
-    if(r.u===f.m.lan||r.mate<0)return false;
+    if(r.u===f.m.lan||r.mate<0&&!mating)return false;
     const alt=map.get(r.u);
     const at=alt.m.from===f.m.from&&o.direct||alt.m.from===o.at?alt.m.to:o.direct?f.m.from:o.at;
     return alt.mate||!alt.offers.some(x=>x.at===at||x.piece===o.piece&&x.loss>=o.loss);
@@ -195,7 +197,11 @@ async function verifyOffer(engine,ctx,rows,r){
   const gift='qr'.includes(m.piece)&&agrees(r,(_,b,g)=>g==='blunder');
   const paid=stableSound(r)&&recommendable(first,r);
   if(!gift&&!paid||!f.offers.length||ctx.map.size===1)return;
-  const offers=f.offers.filter(o=>(!gift||o.direct)&&canSave(f,o,ctx.map,rows));
+  // An alternative which saves the queen but suffers mate does not turn
+  // a voluntary queen deflection *giving* mate into a routine capture.
+  const mating=!gift&&r.mate>1&&r.line.at(-1)?.san.endsWith('#')&&
+    agrees(r,x=>x.mate>1&&x.pv[1]===r.pv[1]);
+  const offers=f.offers.filter(o=>(!gift||o.direct)&&canSave(f,o,ctx.map,rows,mating));
   if(!offers.length)return;
   const g=new Chess(m.after),n=g.moves().length;
   const replies=await search(engine,follow(ctx.position,r.u),g,Math.min(n,6),14,4200);
@@ -219,7 +225,22 @@ async function verifyOffer(engine,ctx,rows,r){
     if(!o||n!==1&&!stableSound(reply))continue;
     if(!gift&&n!==1&&!stableBest(reply))continue;
     const line=[r.line[0],...reply.line];
-    const loss=Math.min(o.loss,settle(line));
+    const balance=settle(line),loss=Math.min(o.loss,balance);
+    // A forcing zwischenzug can win the material back. It is a combination,
+    // never a net sacrifice. Require a verified acceptance, an intermediate
+    // non-recapture check, and a settled gain on another square.
+    if(!gift&&stableBest(r)&&o.loss>=2&&o.piece!=='p'&&balance<=-2&&
+       line.length>=5&&!line[2].captured&&line[2].san.endsWith('+')&&
+       r.pv[1]===reply.u&&r.pv[2]===line[2].uci&&
+       line.slice(4,9).some(x=>x.color===m.color&&x.to!==o.at&&values[x.captured]>=3)&&
+       agrees(r,x=>x.pv[1]===reply.u&&x.pv[2]===line[2].uci)&&
+       (n===1||agrees(reply,x=>x.pv[1]===line[2].uci))&&points(r)>=50&&points(reply)<=50){
+      Object.assign(r.e,{paradox:true,difficult:true,payoff:true,routine:false,basedOnOffer:false});
+      r.reason='After '+reply.line[0].san+', '+line[2].san+' gives check before recovering material. '+
+        notation(line)+' wins material on a different square.';
+      r.comparison=notation(line);
+      return;
+    }
     if(!(loss>=1))continue;
     if(gift){
       const decisive=agrees(reply,a=>r.samples.every(s=>{
@@ -239,12 +260,30 @@ async function verifyOffer(engine,ctx,rows,r){
     const active=pay.some(x=>x.captured||x.promotion||'nb'.includes(x.piece)&&'18'.includes(x.from[1]));
     const initiative=(checks||active||exposed||m.isKingsideCastle()||m.isQueensideCastle())&&points(r)>=35&&points(reply)<=65;
     if(!(mates||draws||initiative)||reply.mate>0||reply.cp>=300)continue;
-    const difficult=!!(mates||draws||exposed&&checks||checks>=2||f.fork&&checks);
-    const exceptional=difficult&&(loss>=2||mates||draws)&&!f.immediateTake&&(mates||draws||points(r)>=50&&points(reply)<=53);
+    // A real exchange or piece sacrifice need not deliver two checks.
+    // Look for the next forcing move or an accurately preserved resource.
+    const byPiece=values[o.piece]>=3&&loss>=2;
+    const follows=pay.slice(0,2).some(a=>{
+      if(a.promotion||/[+#]$/.test(a.san)||values[a.captured]>=3)return true;
+      const board=new Chess(a.fen);
+      return board.board().flat().some(p=>p&&p.color!==m.color&&
+        (p.type==='q'||p.type==='r')&&board.attackers(p.square,m.color).includes(a.to));
+    });
+    const otherWin=rows.some(t=>t!==r&&t.rank<=2&&agrees(t,x=>points(x)>=80));
+    const activeOffer=byPiece&&follows&&(checks||f.threat||f.fork||f.discovered||
+      exposed||r.e.unique||o.piece==='q')&&!otherWin&&points(r)>=46&&points(reply)<=54;
+    const exceptional=(mates||draws&&byPiece||activeOffer)&&
+      (!f.immediateTake||mates||loss>=2&&checks)&&!r.claim;
     r.offer={...o,loss,forced:n===1,takeGrade:'best',takeDepth:reply.depth};
     Object.assign(r.e,{voluntary:true,netLoss:loss,topCapture:true,compensation:true});
     r.captureLine=notation(line);
-    if(exceptional)Object.assign(r.e,{paradox:true,difficult:true,payoff:true,routine:false,basedOnOffer:true});
+    if(exceptional){
+      Object.assign(r.e,{paradox:true,difficult:true,payoff:true,routine:false,basedOnOffer:true});
+      if(mates&&r.pv[1]===reply.u&&line.length>3){
+        r.reason=m.san+' gives up the '+names[o.piece]+'. After '+reply.line[0].san+', '+
+          line[2].san+' starts a forced mating sequence. '+line.slice(2).map(x=>x.san).join(' ')+'.';
+      }
+    }
     if(r.u&&r.pv[1]!==reply.u)alternate(r,reply,'capture');
     return;
   }
@@ -298,7 +337,7 @@ async function trickyCheck(engine,ctx,r){
     const screen=await search(engine,p,g,4,13,1900);
     if(new Set(screen.filter(stableSound).map(x=>x.u.slice(0,4))).size>=4)return;
   }
-  const answers=await search(engine,p,g,count,14,9400);
+  const answers=await search(engine,p,g,count,14,ctx.job.focus===r.u?17000:11000);
   const bound=replyBounds(answers);
   if(!bound?.confirmed||bound.safe>3||bound.legal<2||(bound.legal>=4&&4*bound.safe>bound.legal))return;
   const safe=answers.filter(stableSound);
@@ -350,7 +389,7 @@ async function prevent(engine,ctx,rows,r){
   const f=ctx.map.get(r.u),m=f.m;
   if(f.mate||f.check||m.captured||ctx.inCheck||r.e.rescue||r.mate||f.immediateTake)return;
   const child=new Chess(m.after),replies=legal(child);
-  let test;
+  const tested=new Set();
   for(const a of rows){
     if(a===r||a.line.length<2||a.line[0].captured||a.line[0].san.endsWith('+'))continue;
     const plan=a.line[1],target=plan.to;
@@ -368,8 +407,15 @@ async function prevent(engine,ctx,rows,r){
       if(!severe||!protectedNow||!(a.mate<0)||r.line[1]?.san.endsWith('+'))continue;
       r.defense=m.san+' stops the mating threat on '+target+'. Compare '+notation(a.line)+'.';
     }else{
-      test??=await search(engine,follow(ctx.position,r.u),child,replies.size,13,7200);
-      const bad=test.find(t=>t.u===plan.uci);
+      if(tested.has(plan.uci))continue;
+      tested.add(plan.uci);
+      // One concrete better response suffices to refute this plan.
+      // Comparing just these two moves avoids spending the verification
+      // budget on every unrelated reply. Never use it to rank suggestions.
+      const alternative=r.line[1]?.uci;
+      if(!alternative||alternative===plan.uci||!replies.has(alternative))continue;
+      const pair=await search(engine,follow(ctx.position,r.u),child,2,14,4200,null,new Map(),[alternative,plan.uci]);
+      const bad=pair.find(t=>t.u===plan.uci);
       if(!bad||!agrees(bad,(x,b)=>lossOf(b,x)>=5)||!bad.line[1]?.captured||
         bad.line[1].to!==target||bad.line[1].from!==m.to)continue;
       r.defense='After '+a.line[0].san+', '+plan.san+(pawnPlan?' supports an advanced pawn.':' creates a concrete threat.')+
@@ -409,30 +455,76 @@ export async function analyze(worker,job,emit){
     emit({quick:[],ranked:[],rows:[],done:true});return;
   }
   const engine=new Search(worker,job.full?45000:22000);
-  const target=job.depth||14,normal=Math.max(13,Math.min(target,14));
+  const target=Math.max(13,job.depth||14);
+  const focus=job.focus,limit=Math.min(map.size,8);
+  const budget=target>18?90000:target>14?35000:target===13?6000:8800;
   const stream=rows=>emit(snapshot(rows,map,false,job));
-  const all=await search(engine,position,g,map.size,normal,target<=13?9000:14000,stream,seen);
-  let rows=all,other=[];
-  if(target>14&&all[0].depth>=12){
-    const wide=snapshot(all,map,false,job);
-    emit(wide);
-    const top=await search(engine,position,g,Math.min(map.size,8),target,target<=18?35000:90000,short=>{
-      if(short[0].depth>all[0].depth)emit({...snapshot(short,map,false,job),quick:wide.quick});
-    },seen);
-    if(top[0].depth>all[0].depth){
-      rows=top;
-      const rest=all.filter(r=>!top.some(x=>x.u===r.u));
-      if(rest.length){baseEvidence(all,ctx);other=rest.map(r=>classify(r,all[0],map,false))}
+  // Getting every legal move to depth 14 can eat the entire time budget
+  // on a phone. First paint every square, then reserve a separate budget
+  // for the unrestricted leaders. A played move gets the same first pass.
+  let early=[],other=[],provisional=[];
+  const rest=(all,top)=>all.filter(r=>!top.some(t=>t.u===r.u));
+  if(map.size>limit){
+    early=await search(engine,position,g,map.size,7,1700,stream,seen);
+    provisional=early.map(r=>classify(r,early[0],map,false));
+    engine.send('ucinewgame');
+  }
+  const paint=field=>{
+    if(early.length&&field[0].depth<=early[0].depth)return;
+    emit(snapshot(field,map,false,job,rest(provisional,field)));
+  };
+  let rows=await search(engine,position,g,limit,target,budget,paint,seen);
+  // On a busy device a wide search can still stop before the third sample.
+  // Narrowing MultiPV leaves Stockfish free to choose any root move.
+  if(rows[0].depth<13&&limit>3&&rows[0].mate!==1){
+    const retry=await search(engine,position,g,3,13,4400,null,seen);
+    if(retry[0].depth>rows[0].depth){
+      provisional=rows.map(r=>classify(r,rows[0],map,false)).concat(rest(provisional,rows));rows=retry;
     }
   }
+  other=rest(provisional,rows);
   const update=()=>emit(snapshot(rows,map,false,job,other));
   baseEvidence(rows,ctx);
   update();
   await investigate(engine,ctx,rows,update);
-  if(other.length){
-    const unranked=all.filter(r=>other.some(x=>x.u===r.u));
-    for(const r of unranked)if(map.get(r.u).offers.length&&(!job.focus||job.focus===r.u))await verifyOffer(engine,ctx,all,r);
-    other=unranked.map(r=>classify(r,all[0],map,true));
+  // Check an off-list played move alongside the unrestricted leader. The
+  // paired search cannot establish rank, uniqueness or a new recommendation.
+  // If it challenges the leader, resolve the conflict with a full field.
+  let paired=false;
+  if(focus&&map.has(focus)&&!rows.some(r=>r.u===focus)){
+    const pair=await search(engine,position,g,2,Math.min(rows[0].depth,18),4900,null,seen,[rows[0].u,focus]);
+    const [base,move]=pair;
+    if(base.u===rows[0].u&&move?.u===focus&&!sound(move.grade)&&
+       agrees(move,(m,b)=>b.u===base.u&&m.u===focus)){
+      base.e=rows[0].e;move.e.piece=map.get(focus).m.piece;
+      if(map.get(focus).offers.length)await verifyOffer(engine,ctx,[base,move,...rows.slice(1)],move);
+      const checked=classify(move,base,map,true);
+      other=other.map(x=>x.u===focus?checked:x);
+      paired=true;
+    }
+  }
+  // A history review has no need to finish unrelated arrows. On the
+  // interactive board, continue scoring every other destination as well.
+  if(other.length&&(!focus||!paired&&other.some(x=>x.u===focus))){
+    if(!focus)emit({...snapshot(rows,map,true,job,other),done:false,checkingSquares:true});
+    const field=await search(engine,position,g,map.size,Math.min(target,14),target===13?9000:14000,null,seen);
+    const extra=rest(field,rows);
+    baseEvidence(field,ctx);
+    if(field[0].depth>=rows[0].depth&&!rows.some(t=>t.u===field[0].u)){
+      rows=field;other=[];
+      await investigate(engine,ctx,rows,update);
+    }else{
+      extra.sort((a,b)=>Number(b.u.startsWith(job.selected||""))-Number(a.u.startsWith(job.selected||"")));
+      for(const r of extra){
+        if(focus&&focus!==r.u)continue;
+        if(map.get(r.u).offers.length)await verifyOffer(engine,ctx,field,r);
+        if(stableSound(r)&&recommendable(field[0],r)){
+          await prevent(engine,ctx,field,r);
+          if(job.creative&&belowBest(r)&&map.get(r.u).tactical)await trickyCheck(engine,ctx,r);
+        }
+      }
+      other=extra.map(r=>classify(r,field[0],map,true));
+    }
   }
   emit(snapshot(rows,map,true,job,other));
 }

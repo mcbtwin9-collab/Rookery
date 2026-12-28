@@ -1,4 +1,4 @@
-import {tagKeys} from './hints.mjs?v=56f514b1c2d0';
+import {tagKeys} from './hints.mjs?v=d0bea2583046';
 import { Chess, DEFAULT_POSITION } from './lib/chess.mjs';
 
 export function normalizeFen(text){
@@ -116,7 +116,7 @@ export class Study {
     const remove=[n];while(remove.length){const k=remove.pop();remove.push(...k.children);this.nodes.delete(k.id)}
   }
   serialize(){
-    return {tagVersion:4,fen:this.root.fen,title:this.title,bookPath:this.bookPath,guided:this.guided,tree:Array.from(this.nodes.values(),n=>[n.id,n.parent?.id,n.uci,n.next?.id,n.children.map(c=>c.id),n.pendingReview?undefined:n.tags?.filter(t=>t!=='book'),n.pendingReview?undefined:n.review]),cursor:this.current.id};
+    return {tagVersion:5,fen:this.root.fen,title:this.title,bookPath:this.bookPath,guided:this.guided,tree:Array.from(this.nodes.values(),n=>[n.id,n.parent?.id,n.uci,n.next?.id,n.children.map(c=>c.id),n.pendingReview?undefined:n.tags?.filter(t=>t!=='book'),n.pendingReview?undefined:n.review]),cursor:this.current.id};
   }
   static restore(s){
     const t=new Study(s.fen,s.title),ids=new Map([[0,t.root]]);t.bookPath=s.bookPath||'';t.guided=!!s.guided;
@@ -125,7 +125,7 @@ export class Study {
       const n=ids.get(id);n.next=ids.get(next);
       n.children=kids.map(k=>ids.get(k));
       // Replay older studies with their moves intact, then regrade them.
-      if(s.tagVersion===4&&Array.isArray(tags)){
+      if(s.tagVersion===5&&Array.isArray(tags)){
         n.tags=[...new Set(tags.filter(tag=>tagKeys.has(tag)&&tag!=='book'))];
         if(review?.uci===n.uci&&review?.fen===n.parent?.fen)n.review=review;
       }

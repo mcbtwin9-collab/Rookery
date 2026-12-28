@@ -1,6 +1,6 @@
 import {Chess} from './lib/chess.mjs';
 
-import {accuracy,assess,lossOf,points,recommendable,sound} from './hints.mjs?v=56f514b1c2d0';
+import {accuracy,assess,lossOf,points,recommendable,sound} from './hints.mjs?v=d0bea2583046';
 
 export const names={p:'pawn',n:'knight',b:'bishop',r:'rook',q:'queen',k:'king'};
 export const side=c=>c==='w'?'White':'Black';
@@ -89,7 +89,7 @@ export function facts(before,m,full,existingMates){
     before.fen().split(' ')[2]===m.after.split(' ')[2]&&!after.isStalemate();
   return {m,targets,newTargets,offer,offers,fork,check,mate,threat,discovered,doubleCheck,forcing,tactical,quiet};
 }
-export function inspect(fen,previous=''){
+export function inspect(fen,previous){
   const g=new Chess(fen);
   const moves=g.moves({verbose:true});
   const map=new Map();
@@ -97,7 +97,10 @@ export function inspect(fen,previous=''){
   for(const m of moves){
     const f=facts(g,m,true,existingMates);
     f.develops=['n','b'].includes(m.piece)&&m.from[1]===(m.color==='w'?'1':'8');
-    f.immediateTake=!!m.captured&&previous.slice(2,4)===m.to;
+    // A piece that just advanced onto this square was not necessarily
+    // capturing anything. UCI coordinates alone cannot tell the two apart.
+    f.immediateTake=!!(m.captured&&previous?.captured&&previous.to===m.to);
+    f.freePiece=!!(m.captured&&gain(m)>=3&&!f.offer&&!new Chess(m.after).isAttacked(m.to,other(m.color)));
     map.set(m.lan,f);
   }
   return map;
@@ -192,7 +195,11 @@ export function baseEvidence(rows,ctx){
   }
   if(!next)return;
   const plausible=rows.slice(1).filter(r=>tempting(r.line[0])||r.line[0].piece==='k'||r.rank<=3);
-  const gap=agrees(first,(m,b,g,s)=>g==='best'&&s&&(lossOf(b,s)>=10||b.result&&s.result&&points(b)>points(s)));
+  // Measure the runner-up at *each* depth. The identities of the second
+  // and third moves can swap while the leader and its advantage stay clear.
+  const unique=agrees(first,(m,b,g,s)=>m.u===b.u&&g==='best'&&s&&
+    (lossOf(b,s)>5&&!sound(accuracy(b,s))||b.result&&s.result&&points(b)>points(s)));
+  const gap=unique&&agrees(first,(m,b,g,s)=>lossOf(b,s)>=10||b.result&&s.result&&points(b)>points(s));
   const alt=plausible.find(r=>agrees(r,(m,b)=>saves(b,m))&&
     (ctx.inCheck||ctx.ending||r.mate<0||r.line.slice(1,6).some(x=>x.captured||x.promotion||x.san.endsWith('+'))));
   if(gap&&alt&&(!tf.immediateTake||tf.check||tf.threat)&&
@@ -201,7 +208,12 @@ export function baseEvidence(rows,ctx){
     first.defense='This holds the position. '+short(alt.line)+' would leave '+side(tf.m.color)+' losing.';
     first.comparison=short(alt.line);
   }
-  const routine=tf.mate||tf.immediateTake||tf.m.captured&&!tf.offer&&gain(tf.m)>=values[tf.m.piece]||
+  const follow=first.line.slice(2,7).filter(m=>m.color===tf.m.color);
+  const followCheck=follow.some(m=>/[+#]$/.test(m.san));
+  const combination=tf.check&&followCheck&&first.line.length>=3;
+  const recapture=tf.immediateTake&&!tf.offer&&!tf.discovered&&!tf.fork;
+  const routine=tf.mate||recapture||tf.freePiece||
+    tf.m.captured&&!tf.offer&&gain(tf.m)>=values[tf.m.piece]&&!combination&&!tf.discovered||
     tf.m.promotion==='q'&&!tf.offer;
   const quietMate=first.mate>=2&&first.mate<=5&&!tf.check&&!tf.m.captured&&!tf.m.promotion&&
     first.line.at(-1)?.san.endsWith('#')&&agrees(first,(m,b,g,s)=>b.mate>1&&s&&!s.mate&&points(s)<=55)&&!ctx.inCheck;
@@ -210,14 +222,31 @@ export function baseEvidence(rows,ctx){
     first.reason=tf.m.san+' forces mate without giving check. '+short(next.line)+' lets the defender escape.';
     first.comparison=short(next.line);
   }
-  if(!gap||!plausible.length)return;
-  e.unique=true;e.gap=lossOf(first,next);
+  if(!unique||!plausible.length||first.claim)return;
+  e.unique=true;e.gap=Math.min(...first.samples.map(s=>lossOf(s.best,s.second)));
   e.resultGap=!!(first.result&&next.result&&points(first)>points(next));
   e.routine??=!!routine;
-  const hidden=!!(tf.discovered||tf.offer||tf.threat||quietMate||tf.fork||
-    tf.quiet&&next.line.slice(1,5).some(m=>m.captured||m.san.endsWith('+'))||
-    first.line.slice(2,6).some(m=>m.color===tf.m.color&&(m.san.endsWith('+')||m.promotion)));
-  e.difficult||=hidden&&!tf.immediateTake;
+  // A meaningful only-good-move can matter before reaching a 10 point
+  // swing. Require a demonstrated threat or forcing idea in this band.
+  const loses=next.mate<0||next.line.slice(1,6).some(m=>m.color!==tf.m.color&&
+    (/[+#]$/.test(m.san)||m.promotion||values[m.captured]>=3));
+  const escape=ctx.inCheck&&(!tf.m.captured||tf.offer)&&
+    (loses||next.score<=-150||tf.m.piece==='k'&&'3456'.includes(tf.m.to[1]));
+  const tactic=!!(tf.discovered||tf.doubleCheck||tf.threat||tf.fork||quietMate||combination||
+    tf.offer||tf.targets.some(t=>t.type==='q'&&tf.m.piece!=='q')&&followCheck);
+  const defense=!!(e.rescue||escape||loses&&!tf.check&&!tf.m.captured&&
+    (next.mate<0||material(next.line.slice(0,4))<=-2));
+  const crucial=tactic||defense||tf.check&&tf.forcing&&follow.some(m=>m.captured||m.promotion);
+  e.critical=!!(crucial&&(tf.offer||combination||defense||tf.discovered||tf.threat||tf.fork));
+  e.difficult||=!!(crucial||gap&&(tf.check||followCheck||tf.quiet&&loses||
+    follow.some(m=>m.promotion)||tf.m.piece==='k'&&ctx.inCheck));
+  if(!e.routine&&e.difficult&&(gap||e.critical)){
+    const word=next.mate<0?'allows mate in '+Math.abs(next.mate):
+      first.mate>0?'misses the forced mate':
+      defense?'lets the opponent break through':'gives up the advantage';
+    first.criticalText=next.line[0].san+' '+(next.mate<0||first.mate>0?word:
+      'costs '+lossOf(first,next).toFixed(1)+' comparison points')+'.';
+  }
   first.comparison||=short(next.line);
 }
 export function classify(r,first,map,final){
@@ -247,7 +276,10 @@ export function classify(r,first,map,final){
     explanation=take+' takes the '+names[m.piece]+' on '+m.to+'. '+side(m.color)+' loses '+e.netLoss+
       (e.netLoss===1?' point':' points')+' of material after exchanges.';
   }
-  if(pick.great&&!pick.prevention&&pick.comparison)explanation+=' Compare '+pick.comparison+'.';
+  if(pick.great&&!pick.prevention&&pick.comparison){
+    if(r.criticalText)explanation+=' '+r.criticalText;
+    explanation+=' Compare '+pick.comparison+'.';
+  }
   if(pick.waiting&&pick.option)explanation+=' '+pick.option;
   if(pick.unsupported)explanation+=' This line gives up material without a verified return.';
   if(!sound(pick.grade)&&!pick.forced&&pick.grade){
@@ -277,7 +309,7 @@ function explain(p,line){
     return piece+captures+m.to+' with checkmate. '+they+' cannot capture the checking piece, block the check or move the king to safety.';
   }
   if(p.forced)text.push(m.san+' is the only legal move.');
-  else if(p.great)text.push(m.san+' is the only strong move here. Every alternative gives the opponent a much better position.');
+  else if(p.great)text.push(m.san+' is the only move rated Good or better.');
   if(p.zugzwang){
     text.push(they+' would be better off passing. Every legal reply concedes a worse result.');
     if(reply&&next)text.push('After '+reply.san+', '+next.san+' '+effect(next,reply)+'.');
