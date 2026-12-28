@@ -6,7 +6,8 @@ export const kinds={
   best:{label:'Best',icon:'star',color:'#26c884'},
   brilliant:{label:'Brilliant',icon:'gem',color:'#13d7ed'},
   sacrifice:{label:'Sacrifice',icon:'flame',color:'#ffb521'},
-  tricky:{label:'Tricky',icon:'wand-sparkles',color:'#a55bfa'}
+  tricky:{label:'Tricky',icon:'wand-sparkles',color:'#a55bfa'},
+  book:{label:'Book',icon:'book-open',color:'#BD8D58'}
 };
 export const arrowTypes={...kinds,threat:{label:'Threat',color:'#f74256'}};
 const $=id=>document.getElementById(id);
@@ -19,11 +20,13 @@ const at=(s,flipped)=>{
 const idAt=(x,y,flipped)=>files[flipped?7-x:x]+(flipped?y+1:8-y);
 const pt=(s,flipped)=>at(s,flipped).map(x=>100*x+50);
 const pos=(s,f)=>'translate('+at(s,f).map(v=>v*100+'%').join(',')+')';
-export function bookMarker(uci,flipped,dim=false){
-  const [x,y]=pt(uci.slice(2,4),flipped);
-  const dx=x>700?-34:34;
-  return '<g transform="translate('+(x+dx)+' '+(y-33)+')" opacity="'+(dim ? .38 : 1)+'"><circle r="16" fill="#0e0e0e" stroke="none"/><path d="M0 -5Q-5 -8 -10 -6V6Q-5 4 0 7Q5 4 10 6V-6Q5 -8 0 -5V7" stroke="#edc981" stroke-width="2.15" stroke-linejoin="round" fill="none"/></g>';
+// The guide owns its route while enabled. Do not draw two arrows for
+// the same move, or change the engine's ranking when the guide is hidden.
+export function guidedArrows(rows,uci){
+  if(!uci)return rows;
+  return [{u:uci,kind:'book'},...rows.filter(r=>r.u.slice(0,4)!==uci.slice(0,4))];
 }
+const tipClearance=27.5;
 const fmt=x=>Number(x.toFixed(2));
 const xy=([x,y])=>fmt(x)+' '+fmt(y);
 const diff=(a,b)=>[a[0]-b[0],a[1]-b[1]];
@@ -43,7 +46,7 @@ export function routeCorners(p,q,targets=[]){
   const [x,y]=diff(q,p),ax=Math.abs(x),ay=Math.abs(y);
   const minor=Math.min(ax,ay),excess=Math.abs(ax-ay);
   const stem=[Math.sign(x)*(ax-minor)/2,Math.sign(y)*(ay-minor)/2];
-  const tolerance=Math.min(64,18+Math.max(ax,ay)*.12);
+  const tolerance=Math.min(90,23+Math.max(ax,ay)*.16);
   const bend=smooth(minor/tolerance)*smooth(excess/(1.4*tolerance));
   const direct=[mix(p,q,1/3),mix(p,q,2/3)];
   const corners=[mix(direct[0],add(p,stem),bend),mix(direct[1],add(q,stem,-1),bend)];
@@ -78,12 +81,12 @@ export function routeCorners(p,q,targets=[]){
 // follow the actual pointer and board, even when a frame is skipped.
 export function interpolateCorners(p,q,corners,prior,dt){
   const line=[mix(p,q,1/3),mix(p,q,2/3)];
-  const limit=Math.min(17,length(diff(p,q))*.062);
+  const limit=Math.min(78,length(diff(p,q))*.20);
   const offsets=corners.map((corner,i)=>{
     const wanted=diff(corner,line[i]);
     if(!prior)return wanted;
     const delta=diff(prior[i],wanted),error=length(delta);
-    const remaining=Math.min(limit,error*Math.exp(-dt/44));
+    const remaining=Math.min(limit,error*Math.exp(-dt/62));
     return remaining<.12?wanted:add(wanted,delta,remaining/error);
   });
   return {offsets,points:line.map((v,i)=>add(v,offsets[i])),
@@ -115,11 +118,11 @@ const distance=(a,b)=>length(diff(a,b));
 function moveCorners(p,q,targets,start,end){
   const travel=Math.max(distance(start,p),distance(end,q));
   const free=routeCorners(p,q,targets);
-  if(travel>=115)return free;
+  if(travel>=155)return free;
   const dx=Math.abs(end[0]-start[0]),dy=Math.abs(end[1]-start[1]);
   const elbow=dx>dy?[q[0],p[1]]:[p[0],q[1]];
   const rest=dx*dy===20000?[mix(p,elbow,.5),elbow]:[mix(p,q,1/3),mix(p,q,2/3)];
-  const blend=smooth(travel/115);
+  const blend=smooth(travel/155);
   return rest.map((v,i)=>mix(v,free[i],blend));
 }
 
@@ -150,12 +153,13 @@ function centerline(p,a,b,base){
 
 // Use a separate bend on each side of the line joining a move and its
 // counter-capture. Reversing the endpoints also reverses the normal.
+const onRim=(start,end)=>[0,1].some(i=>start[i]===end[i]&&(start[i]===50||start[i]===750));
 function opposingCorners(p,q,start,end){
   const axis=unit(diff(q,p)),side=normal(axis);
-  const edge=[0,1].some(i=>start[i]===end[i]&&(start[i]===50||start[i]===750));
+  const edge=onRim(start,end);
   const leg=Math.min(distance(p,q)/2,edge?65:86);
   // Keep the far shoulder inside an edge file or rank, even with a rim.
-  const offset=edge?leg*.533:Math.min(leg,72);
+  const offset=edge?leg*.43:Math.min(leg,72);
   return [add(add(p,axis,leg),side,offset),add(add(q,axis,-leg),side,offset)];
 }
 function curvedLine(p,a,b,base){
@@ -192,13 +196,18 @@ export function arrowPath(p,q,corners,style,outline,scale=1,{setback=0,opposed=f
   if(total<h+6)return empty;
   // Reserve a full-size head. Fade on approach without shrinking the
   // shoulders or making adjacent, stamped moves disappear.
-  const bend=opposed?1:smooth((total-68)/32)*smooth((distance(q,corners[1])-h-2)/14);
-  const a=mix(mix(p,q,.22),corners[0],bend);
-  const b=mix(mix(p,q,.40),corners[1],bend);
+  const bend=opposed?1:smooth((total-76)/62)*smooth((distance(q,corners[1])-h-2)/34);
+  // Give the stem its own easing so short final legs do not pull
+  // two same-color branches away from their shared starting direction.
+  const stem=opposed?1:smooth((total-115)/75)*smooth((distance(q,corners[0])-h-10)/42);
+  const a=mix(mix(p,q,.22),corners[0],stem);
+  const b=mix(mix(p,q,.55),corners[1],bend);
   const dir=unit(diff(q,b)),side=normal(dir);
   const tip=add(q,dir,-setback),base=add(q,dir,-h),axis=unit(diff(q,p));
   const edge=outline?scale*Math.max(...outline.map(v=>v[0]*axis[0]+v[1]*axis[1])):32;
-  const limit=opposed?78:edge+h+1;
+  // Close moves can tuck the neck inside the source mask. Keep a
+  // complete head and a gradual fade even for a king moving one square.
+  const limit=opposed?78:Math.min(90,edge+h+1);
   const visibility=fmt(smooth((total-limit)/Math.min(13,Math.max(3,100-limit))));
   if(!visibility)return empty;
   const first=unit(diff(a,p));
@@ -255,7 +264,7 @@ function splitExit(a,group){
     if(Math.abs(ordered.get(other.row.kind)||0)<weight)ordered.set(other.row.kind,side*weight);
   }
   const lane=[...ordered.values()].reduce((n,v)=>n+v,0);
-  if(!lane)return {origin:p,points:corners};
+  if(!lane)return {origin:p,points:corners,curved};
   const spread=[...ordered.values()].reduce((n,v)=>n+Math.abs(v),0);
   const shift=lane/Math.max(1,spread*.62);
   const origin=add(p,across,shift*11);
@@ -269,7 +278,7 @@ function splitExit(a,group){
   const points=corners.map((c,i)=>mix(add(c,across,shift*(i?21:20)),guides[i],direct));
   return {origin,points,curved};
 }
-function arrowGeometry(rows,flipped,drag,motion,pieceAt,stamps){
+function arrowGeometry(rows,flipped,drag,motion,pieceAt,stamps,selected){
   const location=sq=>drag?.square===sq?drag.point:pt(sq,flipped);
   const arrows=[],groups=new Map(),moving=new Set();
   const disks=[...stamps.keys()].map(sq=>pt(sq,flipped));
@@ -305,9 +314,13 @@ function arrowGeometry(rows,flipped,drag,motion,pieceAt,stamps){
   }
   for(const a of arrows){
     const {origin,points,curved}=splitExit(a,groups.get(a.from));
-    const setback=stamps.has(a.to)?19:a.opposed?16:0;
+    // Two opposing heads plus their borders must fit on a single edge file.
+    if(a.opposed&&onRim(a.home,a.end))a.style.wing*=.92;
+    // Only shafts attached to the piece in hand can cross its stamps.
+    // The mask still clears every other arrow, including threats.
+    a.canHatch=disks.length>0&&a.from===selected;
     Object.assign(a,arrowPath(origin,a.q,points,a.style,a.outline,drag?.square===a.from?1.12:1,
-      {setback,opposed:a.opposed,curved,disks}));
+      {setback:tipClearance,opposed:a.opposed,curved,disks:a.canHatch?disks:[]}));
   }
   // Multi-target routes share one radial field anchored at their source.
   // The same board coordinate always gets exactly the same alpha, even
@@ -344,7 +357,7 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
   for(const {from,style} of arrows){
     opacityBySource.set(from,Math.max(opacityBySource.get(from)||0,style.opacity));
   }
-  for(const [i,{row,from,p,q,start,path,hatch,visibility,outline,fade}] of arrows.entries()){
+  for(const [i,{row,from,p,q,start,path,hatch,canHatch,visibility,outline,fade}] of arrows.entries()){
     const color=arrowTypes[row.kind].color;
     const focused=focus&&focus.startsWith(from);
     const opacity=focused ? .96 : focus&&row.kind!=='threat' ? .26 : opacityBySource.get(from);
@@ -375,7 +388,7 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
     if(border)silhouette+=layer('white',border);
     strength+=layer('url(#fade'+fade.id+')',border+1);
     inks+=layer(color,0);
-    if(stamps.size){
+    if(canHatch){
       // A deeper shade keeps green strokes visible over a green stamp.
       const shade='color-mix(in srgb,'+color+' 68%,#0a1019)';
       hatches+='<g'+sources.get(from)+'><path id="hatch'+i+'" opacity="'+visibility+'" d="'+hatch+'" stroke="'+shade+'"/></g>';
@@ -396,20 +409,21 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
     let clear='<rect width="800" height="800" fill="white"/>',windows='';
     for(const [sq,key] of stamps){
       const [x,y]=pt(sq,flipped);
-      clear+='<circle cx="'+x+'" cy="'+y+'" r="27.5" fill="black"/>';
+      clear+='<circle cx="'+x+'" cy="'+y+'" r="'+tipClearance+'" fill="black"/>';
       // Keep the symbol legible when the shaft matches the stamp color.
       windows+='<g transform="translate('+x+' '+y+')"><circle r="24" fill="white"/>'+
         '<g transform="scale('+(52/36)+') translate(-12 -12)" color="#787878" fill="#787878">'+glyphs[key]+'</g></g>';
     }
-    shapes+=mask('stampClear','luminance',clear)+mask('stampDiscs','luminance',windows);
-    ink='<g mask="url(#stampClear)">'+ink+'</g>'+
-      '<g mask="url(#stampDiscs)" fill="none" stroke-width="5" stroke-linecap="round">'+hatches+'</g>';
+    shapes+=mask('stampClear','luminance',clear);
+    if(hatches)shapes+=mask('stampDiscs','luminance',windows);
+    ink='<g mask="url(#stampClear)">'+ink+'</g>';
+    if(hatches)ink+='<g mask="url(#stampDiscs)" fill="none" stroke-width="5" stroke-linecap="round">'+hatches+'</g>';
   }
   return '<defs>'+shapes+pattern+(border?mask('arrowUnion','alpha',silhouette):'')+mask('arrowStrength','luminance',strength)+'</defs>'+
     '<g mask="url(#arrowStrength)">'+ink+'</g>';
 }
-export function arrowsSVG(rows,flipped,focus='',drag=null,pieceAt=()=>null,dynamic=true,tints=[],border=0,stamps=new Map()){
-  return renderArrows(arrowGeometry(rows,flipped,drag,null,pieceAt,stamps),focus,drag,dynamic,tints,flipped,border,stamps);
+export function arrowsSVG(rows,flipped,focus='',drag=null,pieceAt=()=>null,dynamic=true,tints=[],border=0,stamps=new Map(),selected=drag?.square){
+  return renderArrows(arrowGeometry(rows,flipped,drag,null,pieceAt,stamps,selected),focus,drag,dynamic,tints,flipped,border,stamps);
 }
 const tagInfo={...grades,
   brilliant:{label:'Brilliant',color:'#20d9ce'},great:{label:'Great',color:'#549bff'},
@@ -552,17 +566,17 @@ export class Board{
     for(const m of this.possible)this.squares[m.to].classList.add(m.captured&&!m.isEnPassant()?'capture':'legal');
     this.onSelect?.(sq);
   }
-  setArrows(rows,focus,marker){
-    this.overlay={rows,focus,marker};
+  setArrows(rows,focus){
+    this.overlay={rows,focus};
     this.positionArrows();
   }
   positionArrows(now=performance.now()){
     if(!this.overlay)return;
-    const {rows,focus,marker}=this.overlay;
+    const {rows,focus}=this.overlay;
     const d=this.drag?.point?this.drag:null;
     const drag=d?{point:d.point,square:this.selected}:null;
     const motion=d?{routes:d.routes??=new Map(),dt:Math.min(34,Math.max(0,now-(d.lastFrame??now-16))),moving:false}:null;
-    const arrows=arrowGeometry(rows,this.options.flip,drag,motion,sq=>this.game.get(sq),this.stampKinds);
+    const arrows=arrowGeometry(rows,this.options.flip,drag,motion,sq=>this.game.get(sq),this.stampKinds,this.selected);
     const layer=$('arrows');
     // Keep source masks and gradients mounted while the pointer moves.
     if(d&&this.painted===this.overlay){
@@ -570,7 +584,7 @@ export class Board{
         const el=$('route'+i);
         el.setAttribute('d',a.path);
         el.setAttribute('opacity',a.visibility);
-        if(this.stampKinds.size){
+        if(a.canHatch){
           const marks=$('hatch'+i);
           marks.setAttribute('d',a.hatch);
           marks.setAttribute('opacity',a.visibility);
@@ -591,7 +605,7 @@ export class Board{
       layer.querySelector('[data-source="'+this.selected+'"]')?.setAttribute('transform',sourceTransform(d.point,true));
     }else{
       const ink=renderArrows(arrows,focus,drag,this.options.dynamicBorders,this.rimTints,this.options.flip,this.options.arrowBorder,this.stampKinds);
-      layer.innerHTML=ink+marker;
+      layer.innerHTML=ink;
       this.painted=this.overlay;
     }
     if(d){

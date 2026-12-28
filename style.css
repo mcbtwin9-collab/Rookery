@@ -833,6 +833,7 @@ dialog:has(.classification){width:min(546px,calc(100% - 24px))}
 .classification .keyHeading h3{margin:0}
 .keyHeading span,.classification p{color:var(--dim);font-size:.86rem;line-height:1.45}
 .arrowFilters,.stampList{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+.arrowFilters{grid-template-columns:repeat(3,minmax(0,1fr))}
 .arrowFilter{position:relative;flex-direction:column;gap:5px;padding:10px 0 8px;font-weight:700;font-size:.82rem;border-radius:8px;color:var(--copy);background:#201e29;border:1.5px solid var(--line2)}
 .arrowFilter[aria-pressed=true]{border-color:color-mix(in srgb,var(--tone) 56%,#302b40);background:color-mix(in srgb,var(--tone) 11%,#16151c)}
 .arrowFilter .keyArrow{width:29px;height:29px;color:var(--tone)}

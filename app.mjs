@@ -5,7 +5,7 @@ import {personalBook,visibleTags,matchBook,collection,serializeLibrary,toggle,br
 import {networkURL,releaseFull,isReady} from './network.mjs';
 import {Chess} from './lib/chess.mjs';
 import icons from './lib/icons.mjs';
-import {Board,pieceImage,kinds,arrowTypes,stampSVG,bookMarker,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs?v=e129286a0523';
+import {Board,pieceImage,kinds,arrowTypes,stampSVG,guidedArrows,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs?v=7799c0a4da6d';
 import {Study,endState,prettyMove,passPosition,checkArrows,pathTo} from './study.mjs?v=cc345f4ed1ce';
 import {side,evaluation,names} from './tactics.mjs?v=ff80b8fff1da';
 
@@ -389,13 +389,14 @@ function currentRatings(){
 function drawArrows(){
   const shown=options.arrows&&!preview;
   const from=board.selected;
-  const showBook=shown&&book&&!from;
+  const showBook=shown&&book&&!options.muted.includes('book');
   let rows=shown&&options.engine?arrowRows(result?.ranked||[],options.arrowLimit,options.muted):[];
   const ratings=from&&options.stamps&&options.engine?currentRatings():null;
-  if(from)rows=rows.filter(r=>r.u.startsWith(from)&&(r.kind!=='best'||!ratings?.has(r.u)||sound(ratings.get(r.u).grade)));
-  const highlight=rows.some(r=>r.u===hover)?hover:'';
+  if(from)rows=rows.filter(r=>r.kind!=='best'||!ratings?.has(r.u)||sound(ratings.get(r.u).grade));
+  if(showBook)rows=guidedArrows(rows,book.uci);
+  const highlight=from||(rows.some(r=>r.u===hover)?hover:'');
   paintDestinations(ratings);
-  board.setArrows(rows.concat(threatRows),highlight,showBook?bookMarker(book.uci,options.flip,!!highlight&&highlight!==book.uci):'');
+  board.setArrows(rows.concat(threatRows),highlight);
 }
 function bar(){
   const g=new Chess(tree.current.fen),m=$('meter');
@@ -975,7 +976,7 @@ Object.assign(actions,{
   },
   help:()=>dialog('Guide & shortcuts',
     '<p>Click or drag a piece to move. Try a different move anywhere in the history to branch. Click the move notation in a suggestion to preview that exact point.</p>'+
-    '<h3>Opening guide</h3><p>Your Favorites and both repertoires start empty. Star any line to keep it in Favorites. Bookmark a line for White or Black to use it as a guide when that side faces you. New boards open without moves. Use Move history to resume the last analysis. Search by name, ECO code or moves. Choose White or Black, then From start or Load position. From board lists continuations for the current position. Move history names the position or marks the last recognized opening. The book icon marks your guide move. Select a different continuation from the guide or open any study from Openings. The guide follows the position and turns off outside the repertoire. The score next to the book is for that move, while the bar shows the best engine score. All scores are from White’s perspective.</p>'+
+    '<h3>Opening guide</h3><p>Your Favorites and both repertoires start empty. Star any line to keep it in Favorites. Bookmark a line for White or Black to use it as a guide when that side faces you. New boards open without moves. Use Move history to resume the last analysis. Search by name, ECO code or moves. Choose White or Black, then From start or Load position. From board lists continuations for the current position. Move history names the position or marks the last recognized opening. A tan Book arrow points to the next guide move. Toggle it in the classification key. Select a different continuation from the guide or open any study from Openings. The guide follows the position and turns off outside the repertoire. The score next to the book is for that move, while the bar shows the best engine score. All scores are from White’s perspective.</p>'+
     '<h3>Move stamps</h3><p>Select a piece to see the legal destinations. The fill follows accuracy, from green to red. A cutout shows the strongest verified idea. A small ≈ marks a provisional grade. A stamp can change when the search goes deeper.</p>'+
     '<p class="gradeGuide">'+Object.keys(grades).map((k,i)=>'<span style="--tint:'+tagColor(k)+'"><i aria-hidden="true">'+tagGlyph(k)+'</i>'+tagName(k)+'<b>'+['≤ 1','≤ 2','≤ 5','≤ 10','≤ 20','> 20'][i]+'</b></span>').join('')+'</p>'+
     '<p>These are comparison points lost against the best move. Rookery uses a curve that weighs changes near equality more heavily. Best also requires a gap of at most 0.10 pawn. Proven results and mates take priority.</p>'+
