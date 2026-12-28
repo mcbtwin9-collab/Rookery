@@ -175,24 +175,9 @@ function curvedLine(p,a,b,base){
   return points;
 }
 
-// Carry the small diagonal hatch strokes along the actual shaft, so they
-// turn with knights and never run lengthwise through a diagonal move.
-function shaftHatching(centers,runs,width,disks){
-  let d='',i=1;
-  for(let s=5;s+6<runs.at(-1);s+=11){
-    while(runs[i]<s)i++;
-    const a=centers[i-1],b=centers[i];
-    const point=mix(a,b,(s-runs[i-1])/(runs[i]-runs[i-1]));
-    if(!disks.some(c=>distance(point,c)<35))continue;
-    const dir=unit(diff(b,a)),arm=add(add([0,0],normal(dir),(width(s)-5)/2),dir,3);
-    d+='M'+xy(add(point,arm,-1))+'L'+xy(add(point,arm));
-  }
-  return d;
-}
-
-export function arrowPath(p,q,corners,style,outline,scale=1,{setback=0,opposed=false,curved=false,disks=[]}={}){
+export function arrowPath(p,q,corners,style,outline,scale=1,{setback=0,opposed=false,curved=false}={}){
   const total=distance(p,q),h=style.head+setback;
-  const empty={path:'',hatch:'',visibility:0,start:p};
+  const empty={path:'',visibility:0,start:p};
   if(total<h+6)return empty;
   // Reserve a full-size head. Fade on approach without shrinking the
   // shoulders or making adjacent, stamped moves disappear.
@@ -236,8 +221,7 @@ export function arrowPath(p,q,corners,style,outline,scale=1,{setback=0,opposed=f
   const path='M'+left.map(xy).join('L')+
     turn(left.at(-1),ln,l,3)+turn(ln,l,tip,6.5)+turn(l,tip,r,7)+turn(tip,r,rn,6.5)+
     turn(r,rn,right.at(-1),3)+'L'+right.reverse().map(xy).join('L')+'Z';
-  const hatch=disks.length?shaftHatching(centers,runs,widthAt,disks):'';
-  return {path,hatch,visibility,start};
+  return {path,visibility,start};
 }
 // Assign separate exits only where different colors would share a stem.
 // Choose sides from the original destinations, independent of engine rank.
@@ -278,10 +262,9 @@ function splitExit(a,group){
   const points=corners.map((c,i)=>mix(add(c,across,shift*(i?21:20)),guides[i],direct));
   return {origin,points,curved};
 }
-function arrowGeometry(rows,flipped,drag,motion,pieceAt,stamps,selected){
+function arrowGeometry(rows,flipped,drag,motion,pieceAt){
   const location=sq=>drag?.square===sq?drag.point:pt(sq,flipped);
   const arrows=[],groups=new Map(),moving=new Set();
-  const disks=[...stamps.keys()].map(sq=>pt(sq,flipped));
   let green=0;
   for(const row of rows){
     const from=row.u.slice(0,2),to=row.u.slice(2,4);
@@ -316,11 +299,8 @@ function arrowGeometry(rows,flipped,drag,motion,pieceAt,stamps,selected){
     const {origin,points,curved}=splitExit(a,groups.get(a.from));
     // Two opposing heads plus their borders must fit on a single edge file.
     if(a.opposed&&onRim(a.home,a.end))a.style.wing*=.92;
-    // Only shafts attached to the piece in hand can cross its stamps.
-    // The mask still clears every other arrow, including threats.
-    a.canHatch=disks.length>0&&a.from===selected;
     Object.assign(a,arrowPath(origin,a.q,points,a.style,a.outline,drag?.square===a.from?1.12:1,
-      {setback:tipClearance,opposed:a.opposed,curved,disks:a.canHatch?disks:[]}));
+      {setback:tipClearance,opposed:a.opposed,curved}));
   }
   // Multi-target routes share one radial field anchored at their source.
   // The same board coordinate always gets exactly the same alpha, even
@@ -352,12 +332,12 @@ function sourceTransform(p,dragged){
 }
 function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=new Map()){
   if(!arrows.length)return '';
-  let shapes='',silhouette='',inks='',strength='',hatches='';
+  let shapes='',silhouette='',inks='',strength='';
   const sources=new Map(),opacityBySource=new Map();
   for(const {from,style} of arrows){
     opacityBySource.set(from,Math.max(opacityBySource.get(from)||0,style.opacity));
   }
-  for(const [i,{row,from,p,q,start,path,hatch,canHatch,visibility,outline,fade}] of arrows.entries()){
+  for(const [i,{row,from,p,q,start,path,visibility,outline,fade}] of arrows.entries()){
     const color=arrowTypes[row.kind].color;
     const focused=focus&&focus.startsWith(from);
     const opacity=focused ? .96 : focus&&row.kind!=='threat' ? .26 : opacityBySource.get(from);
@@ -388,11 +368,6 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
     if(border)silhouette+=layer('white',border);
     strength+=layer('url(#fade'+fade.id+')',border+1);
     inks+=layer(color,0);
-    if(canHatch){
-      // A deeper shade keeps green strokes visible over a green stamp.
-      const shade='color-mix(in srgb,'+color+' 68%,#0a1019)';
-      hatches+='<g'+sources.get(from)+'><path id="hatch'+i+'" opacity="'+visibility+'" d="'+hatch+'" stroke="'+shade+'"/></g>';
-    }
   }
   // Apply rank and tail fade to the finished union. Painting the strongest
   // move last avoids dark bands where multiple arrows share one shaft.
@@ -406,24 +381,19 @@ function renderArrows(arrows,focus,drag,dynamic,tints,flipped,border=0,stamps=ne
   if(stamps.size){
     // Trim the complete outline and fill together, leaving a narrow gap
     // beyond the stamp's visible radius (52 * 17 / 36 board units).
-    let clear='<rect width="800" height="800" fill="white"/>',windows='';
-    for(const [sq,key] of stamps){
+    let clear='<rect width="800" height="800" fill="white"/>';
+    for(const sq of stamps.keys()){
       const [x,y]=pt(sq,flipped);
       clear+='<circle cx="'+x+'" cy="'+y+'" r="'+tipClearance+'" fill="black"/>';
-      // Keep the symbol legible when the shaft matches the stamp color.
-      windows+='<g transform="translate('+x+' '+y+')"><circle r="24" fill="white"/>'+
-        '<g transform="scale('+(52/36)+') translate(-12 -12)" color="#787878" fill="#787878">'+glyphs[key]+'</g></g>';
     }
     shapes+=mask('stampClear','luminance',clear);
-    if(hatches)shapes+=mask('stampDiscs','luminance',windows);
     ink='<g mask="url(#stampClear)">'+ink+'</g>';
-    if(hatches)ink+='<g mask="url(#stampDiscs)" fill="none" stroke-width="5" stroke-linecap="round">'+hatches+'</g>';
   }
   return '<defs>'+shapes+pattern+(border?mask('arrowUnion','alpha',silhouette):'')+mask('arrowStrength','luminance',strength)+'</defs>'+
     '<g mask="url(#arrowStrength)">'+ink+'</g>';
 }
-export function arrowsSVG(rows,flipped,focus='',drag=null,pieceAt=()=>null,dynamic=true,tints=[],border=0,stamps=new Map(),selected=drag?.square){
-  return renderArrows(arrowGeometry(rows,flipped,drag,null,pieceAt,stamps,selected),focus,drag,dynamic,tints,flipped,border,stamps);
+export function arrowsSVG(rows,flipped,focus='',drag=null,pieceAt=()=>null,dynamic=true,tints=[],border=0,stamps=new Map()){
+  return renderArrows(arrowGeometry(rows,flipped,drag,null,pieceAt),focus,drag,dynamic,tints,flipped,border,stamps);
 }
 const tagInfo={...grades,
   brilliant:{label:'Brilliant',color:'#20d9ce'},great:{label:'Great',color:'#549bff'},
@@ -576,7 +546,7 @@ export class Board{
     const d=this.drag?.point?this.drag:null;
     const drag=d?{point:d.point,square:this.selected}:null;
     const motion=d?{routes:d.routes??=new Map(),dt:Math.min(34,Math.max(0,now-(d.lastFrame??now-16))),moving:false}:null;
-    const arrows=arrowGeometry(rows,this.options.flip,drag,motion,sq=>this.game.get(sq),this.stampKinds,this.selected);
+    const arrows=arrowGeometry(rows,this.options.flip,drag,motion,sq=>this.game.get(sq));
     const layer=$('arrows');
     // Keep source masks and gradients mounted while the pointer moves.
     if(d&&this.painted===this.overlay){
@@ -584,11 +554,6 @@ export class Board{
         const el=$('route'+i);
         el.setAttribute('d',a.path);
         el.setAttribute('opacity',a.visibility);
-        if(a.canHatch){
-          const marks=$('hatch'+i);
-          marks.setAttribute('d',a.hatch);
-          marks.setAttribute('opacity',a.visibility);
-        }
         if(a.fade.id!==i)continue;
         const fade=$('fade'+i);
         if(a.fade.shared){

@@ -5,7 +5,7 @@ import {personalBook,visibleTags,matchBook,collection,serializeLibrary,toggle,br
 import {networkURL,releaseFull,isReady} from './network.mjs';
 import {Chess} from './lib/chess.mjs';
 import icons from './lib/icons.mjs';
-import {Board,pieceImage,kinds,arrowTypes,stampSVG,guidedArrows,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs?v=7799c0a4da6d';
+import {Board,pieceImage,kinds,arrowTypes,stampSVG,guidedArrows,tagName,tagMarks,tagGlyph,tagColor} from './board.mjs?v=1c47159da862';
 import {Study,endState,prettyMove,passPosition,checkArrows,pathTo} from './study.mjs?v=cc345f4ed1ce';
 import {side,evaluation,names} from './tactics.mjs?v=ff80b8fff1da';
 
